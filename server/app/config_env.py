@@ -62,3 +62,21 @@ def get_gemini_api_key() -> str:
             "API process can read that file."
         )
     return key
+
+
+
+def get_groq_api_key() -> str:
+    """Return a non-empty Groq API key, loading env first if needed."""
+    load_app_env()
+    key = (os.getenv("GROQ_API_KEY") or "").strip()
+
+    if not key:
+        load_app_env(force=True)
+        key = (os.getenv("GROQ_API_KEY") or "").strip()
+
+    if not key:
+        raise RuntimeError(
+            "GROQ_API_KEY is not set. Add it to server/.env."
+        )
+
+    return key
