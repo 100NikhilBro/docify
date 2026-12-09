@@ -300,7 +300,7 @@ async def delete_document(user_id: str, filename: str) -> bool:
     except Exception as e:
         _handle_supabase_error(e, "deleting document")
         _delete_document_local(user_id, filename)
-        return True
+        return False
 
 
 async def delete_chat_sessions_by_file(user_id: str, filename: str) -> bool:
@@ -325,18 +325,20 @@ async def delete_chat_sessions_by_file(user_id: str, filename: str) -> bool:
             if session_ids:
                 # 2. Delete messages first
                 ids_str = ",".join(session_ids)
-                await client.delete(
+                messages_response = await client.delete(
                     f"{SUPABASE_URL}/rest/v1/chat_messages?session_id=in.({ids_str})",
                     headers=headers
                 )
+                messages_response.raise_for_status()
                 # 3. Delete sessions
-                await client.delete(
+                sessions_response = await client.delete(
                     f"{SUPABASE_URL}/rest/v1/chat_sessions?user_id=eq.{user_id}&filename=eq.{filename}",
                     headers=headers
                 )
+                sessions_response.raise_for_status()
             return True
     except Exception as e:
         _handle_supabase_error(e, "deleting chat sessions by file")
         _delete_chat_sessions_by_file_local(user_id, filename)
-        return True
+        return False
 

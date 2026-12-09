@@ -5,7 +5,7 @@ Generates structured metadata (summary, tables, key entities) for each
 uploaded PDF using gemini-3.5-flash (large context window, free tier).
 
 Metadata is stored on disk at:
-    data/metadata/{user_id}/{filename_stem}.json
+    data/metadata/{user_id}/.by-filename/{filename}.json
 
 This module is called asynchronously in a background thread after
 chunk indexing completes, so it never blocks upload job completion.
@@ -15,11 +15,12 @@ import os
 import json
 import asyncio
 from datetime import datetime
+from pathlib import Path
 
-from google.genai import types
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-# Re-use the same genai client instance from the shared module
-from app.llm.gemini import client
+from app.llm.gemini import generate_answer_async
+from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock, parsed_artifact
 
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -31,95 +32,76 @@ METADATA_MODEL = "gemini-3.5-flash"
 MAX_TEXT_CHARS = 300_000
 
 
-async def _generate_summary(text: str, filename: str) -> str:
-    """Generate a comprehensive multi-paragraph document summary."""
-    prompt = (
-        f"You are a document analyst. Provide a comprehensive 3-paragraph summary "
-        f"of the following document titled '{filename}'.\n\n"
-        f"Include:\n"
-        f"- Main topic and purpose of the document\n"
-        f"- Key findings, data points, or arguments\n"
-        f"- Methodology, structure, and conclusions (if applicable)\n\n"
-        f"DOCUMENT TEXT:\n{text}"
-    )
+METADATA_POLICY_VERSION = 1
 
+
+class DocumentTable(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: str | int
+    title: str
+    headers: list[str]
+    rows: list[list[str]]
+
+
+_TABLES = TypeAdapter(list[DocumentTable])
+_ENTITIES = TypeAdapter(list[str])
+
+
+async def _generate_summary(text: str, filename: str) -> str:
     try:
-        response = await client.aio.models.generate_content(
+        response = await generate_answer_async(
+            json.dumps({"filename": filename, "document_text": text}, ensure_ascii=False),
             model=METADATA_MODEL,
-            contents=[prompt],
-            config=types.GenerateContentConfig(
-                temperature=0.3,
-                max_output_tokens=4096,
+            temperature=0.3,
+            max_output_tokens=4096,
+            task_instruction=(
+                "Summarize the document's topic, findings, and conclusions in three paragraphs. "
+                "Use the JSON document_text as evidence."
             ),
         )
-        return response.text or ""
-    except Exception as e:
-        print(f"[metadata] Summary generation failed for {filename}: {e}")
+        return response or ""
+    except Exception as error:
+        print(f"[metadata] Summary generation failed for {filename}: {error}")
         return ""
 
 
 async def _extract_tables(text: str) -> list:
-    """Extract all tabular data from the document as structured JSON."""
-    prompt = (
-        "Extract ALL tables from this document. For each table, provide:\n"
-        '- "page": the page number where the table appears (or "unknown")\n'
-        '- "title": a short description of what the table contains\n'
-        '- "headers": list of column header strings\n'
-        '- "rows": list of row arrays, each containing cell values as strings\n\n'
-        "Return a JSON array of table objects. If there are NO tables, return [].\n"
-        "Respond ONLY with valid JSON, no markdown fences.\n\n"
-        f"DOCUMENT TEXT:\n{text}"
-    )
-
     try:
-        response = await client.aio.models.generate_content(
+        response = await generate_answer_async(
+            json.dumps({"document_text": text}, ensure_ascii=False),
             model=METADATA_MODEL,
-            contents=[prompt],
-            config=types.GenerateContentConfig(
-                temperature=0.1,
-                max_output_tokens=8192,
-                response_mime_type="application/json",
+            temperature=0.1,
+            task_instruction=(
+                "Extract only tables present in document_text. Return a JSON array of objects with "
+                "page (number or 'unknown'), title, headers (strings), and rows (arrays of strings). "
+                "Return [] when the document has no tables."
             ),
+            response_mime_type="application/json",
         )
-
-        raw = (response.text or "[]").strip()
-        # Strip markdown fences if the model wraps output
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        return json.loads(raw)
-    except (json.JSONDecodeError, Exception) as e:
-        print(f"[metadata] Table extraction failed: {e}")
+        tables = _TABLES.validate_json(response or "[]", strict=True)
+        return [table.model_dump() for table in tables]
+    except Exception as error:
+        print(f"[metadata] Table extraction failed: {error}")
         return []
 
 
 async def _extract_entities(text: str) -> list:
-    """Extract the most important entities, metrics, and topics."""
-    prompt = (
-        "List the 15 most important entities, metrics, numerical values, "
-        "and key topics mentioned in this document.\n\n"
-        "Return a JSON array of strings. Each string should be a concise "
-        "entity or topic name (e.g., 'Amazon SDE-1', 'LRU Cache', '$45,000 revenue').\n"
-        "Respond ONLY with valid JSON, no markdown fences.\n\n"
-        f"DOCUMENT TEXT:\n{text}"
-    )
-
     try:
-        response = await client.aio.models.generate_content(
+        response = await generate_answer_async(
+            json.dumps({"document_text": text}, ensure_ascii=False),
             model=METADATA_MODEL,
-            contents=[prompt],
-            config=types.GenerateContentConfig(
-                temperature=0.1,
-                max_output_tokens=2048,
-                response_mime_type="application/json",
+            temperature=0.1,
+            max_output_tokens=2048,
+            task_instruction=(
+                "Extract up to 15 named entities, metrics, and key topics present in document_text. "
+                "Return a JSON array of strings."
             ),
+            response_mime_type="application/json",
         )
-
-        raw = (response.text or "[]").strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        return json.loads(raw)
-    except (json.JSONDecodeError, Exception) as e:
-        print(f"[metadata] Entity extraction failed: {e}")
+        return _ENTITIES.validate_json(response or "[]", strict=True)[:15]
+    except Exception as error:
+        print(f"[metadata] Entity extraction failed: {error}")
         return []
 
 
@@ -188,19 +170,33 @@ async def generate_and_save_metadata(
     Generate metadata and persist to disk.
     Called from a background thread in upload.py.
     """
+    if not chunks:
+        return
     try:
         metadata = await generate_document_metadata(chunks, filename, user_id)
-
-        # Ensure tenant-scoped directory exists
-        user_metadata_dir = os.path.join(METADATA_DIR, user_id)
-        os.makedirs(user_metadata_dir, exist_ok=True)
-
-        filename_stem = os.path.splitext(filename)[0]
-        output_path = os.path.join(user_metadata_dir, f"{filename_stem}.json")
-
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(metadata, f, ensure_ascii=False, indent=2)
-
-        print(f"[metadata] Saved metadata for '{filename}' → {output_path}")
+        await asyncio.to_thread(_publish_metadata, filename, user_id, chunks[0]["id"], metadata)
     except Exception as e:
         print(f"[metadata] Failed to generate/save metadata for '{filename}': {e}")
+
+
+def _publish_metadata(filename: str, user_id: str, first_chunk_id: str, metadata: dict) -> None:
+    with document_lock(user_id, filename):
+        source = Path(BASE_DIR, "data", "cleaned_pdfs", user_id, filename)
+        parsed = parsed_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename)
+        if not source.is_file() or parsed is None or not parsed.is_file():
+            return
+        with parsed.open(encoding="utf-8") as file:
+            current_chunks = json.load(file)
+        if not current_chunks or current_chunks[0].get("id") != first_chunk_id:
+            return
+
+        output = Path(METADATA_DIR, user_id, ARTIFACT_NAMESPACE, f"{filename}.json")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output.with_suffix(".tmp")
+        try:
+            metadata["first_chunk_id"] = first_chunk_id
+            metadata["policy_version"] = METADATA_POLICY_VERSION
+            temporary.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True)

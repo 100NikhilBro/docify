@@ -8,12 +8,29 @@ from app.vectorstore.qdrant_client import client
 
 from app.retrieval.reranker import rerank_chunks, rerank_chunks_async
 from app.retrieval.bm25_index import bm25_search
-from app.retrieval.parent_retrieval import expand_parent_context
+from app.retrieval.parent_retrieval import expand_parent_context, resolve_retrieval_hits
 from app.logging_utils import get_logger, log_exception
 
 logger = get_logger("docify.retrieve")
 
 COLLECTION_NAME = "pdf_rag"
+
+
+def _merge_available_results(vector_results, keyword_results, user_id, selected_files):
+    """Use surviving evidence and preserve outages when neither branch has hits."""
+    candidates = []
+    errors = []
+    documents = {}
+    for result in (vector_results, keyword_results):
+        if isinstance(result, Exception):
+            errors.append(result)
+            log_exception(logger, "retrieve.branch", result)
+            candidates.append([])
+        else:
+            candidates.append(resolve_retrieval_hits(result, user_id, selected_files, documents))
+    if errors and not any(candidates):
+        raise errors[0]
+    return merge_results(*candidates)
 
 
 def _ensure_collection_exists() -> None:
@@ -67,7 +84,7 @@ def vector_search(
 
     for result in results.points:
 
-        payload = result.payload
+        payload = dict(result.payload or {})
 
         payload["vector_score"] = result.score
         payload["id"] = str(result.id)
@@ -135,10 +152,9 @@ def retrieve_chunks(
         selected_files=selected_files
     )
 
-    merged_chunks = merge_results(
-        vector_chunks,
-        bm25_chunks
-    )
+    merged_chunks = _merge_available_results(vector_chunks, bm25_chunks, user_id, selected_files)
+    if not merged_chunks:
+        return []
 
     reranked_chunks = rerank_chunks(
         query,
@@ -193,7 +209,7 @@ async def vector_search_async(
 
     chunks = []
     for result in results.points:
-        payload = result.payload
+        payload = dict(result.payload or {})
         payload["vector_score"] = result.score
         payload["id"] = str(result.id)
         chunks.append(payload)
@@ -223,17 +239,10 @@ async def retrieve_chunks_async(
         partial(bm25_search, query, user_id=user_id, top_k=bm25_limit, selected_files=selected_files)
     )
 
-    vector_chunks, bm25_chunks = await asyncio.gather(vector_task, bm25_task)
-    logger.info(
-        "retrieve.merge vector=%s bm25=%s",
-        len(vector_chunks),
-        len(bm25_chunks),
-    )
-
-    merged_chunks = merge_results(
-        vector_chunks,
-        bm25_chunks
-    )
+    results = await asyncio.gather(vector_task, bm25_task, return_exceptions=True)
+    merged_chunks = await anyio.to_thread.run_sync(_merge_available_results, *results, user_id, selected_files)
+    if not merged_chunks:
+        return []
 
     t = time.perf_counter()
     reranked_chunks = await rerank_chunks_async(
@@ -286,13 +295,8 @@ async def retrieve_per_file_async(
             rerank_top_k=rerank_top_k,
         )
 
-    _ensure_collection_exists()
-
-    # Embed the query once (reused across all per-file searches)
-    query_embedding = await get_embedding_async(query, task_type="RETRIEVAL_QUERY")
-
     # Issue one vector search per active file concurrently
-    async def _search_one_file(filename: str):
+    async def _search_one_file(filename: str, query_embedding):
         results = await anyio.to_thread.run_sync(
             partial(
                 client.query_points,
@@ -307,27 +311,33 @@ async def retrieve_per_file_async(
         )
         chunks = []
         for r in results.points:
-            p = r.payload.copy()
+            p = dict(r.payload or {})
             p["vector_score"] = r.score
             p["id"] = str(r.id)
             chunks.append(p)
         return chunks
 
-    per_file_results = await asyncio.gather(
-        *[_search_one_file(f) for f in selected_files],
-        return_exceptions=True,
-    )
-
-    vector_chunks = []
-    for result in per_file_results:
-        if isinstance(result, Exception):
-            log_exception(logger, "retrieve.per_file_qdrant", result)
-            raise result
-        if isinstance(result, list):
-            vector_chunks.extend(result)
+    async def _search_selected_files():
+        await anyio.to_thread.run_sync(_ensure_collection_exists)
+        query_embedding = await get_embedding_async(query, task_type="RETRIEVAL_QUERY")
+        results = await asyncio.gather(
+            *[_search_one_file(filename, query_embedding) for filename in selected_files],
+            return_exceptions=True,
+        )
+        chunks = []
+        errors = []
+        for result in results:
+            if isinstance(result, Exception):
+                log_exception(logger, "retrieve.per_file_qdrant", result)
+                errors.append(result)
+            else:
+                chunks.extend(result)
+        if errors and not chunks:
+            raise errors[0]
+        return chunks
 
     # BM25 across all active files (already supports selected_files filtering)
-    bm25_chunks = await anyio.to_thread.run_sync(
+    keyword_task = anyio.to_thread.run_sync(
         partial(
             bm25_search,
             query,
@@ -337,7 +347,10 @@ async def retrieve_per_file_async(
         )
     )
 
-    merged_chunks = merge_results(vector_chunks, bm25_chunks)
+    results = await asyncio.gather(_search_selected_files(), keyword_task, return_exceptions=True)
+    merged_chunks = await anyio.to_thread.run_sync(_merge_available_results, *results, user_id, selected_files)
+    if not merged_chunks:
+        return []
 
     # Score all merged candidates, then apply fair selection
     scored_chunks = await rerank_chunks_async(

@@ -22,10 +22,15 @@ import { demo } from "@/lib/landing-content";
 
 type Phase = "idle" | "typing" | "searching" | "answering" | "done";
 
-type Segment = { text: string; bold: boolean };
+type Segment = { text: string; bold: boolean; offset: number };
 
 function parseBold(input: string): Segment[] {
-  return input.split("**").map((text, i) => ({ text, bold: i % 2 === 1 }));
+  let offset = 0;
+  return input.split("**").map((text, i) => {
+    const segment = { text, bold: i % 2 === 1, offset };
+    offset += text.length;
+    return segment;
+  });
 }
 
 const sourceIcons = [FileText, FileText, Video];
@@ -35,11 +40,11 @@ export default function InteractiveDemo() {
   const inView = useInView(ref, { margin: "-120px" });
   const reduce = useReducedMotion();
 
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [typed, setTyped] = useState(0);
-  const [sourceCount, setSourceCount] = useState(0);
-  const [answerLen, setAnswerLen] = useState(0);
-  const [cited, setCited] = useState(false);
+  const [animatedPhase, setPhase] = useState<Phase>("idle");
+  const [animatedTyped, setTyped] = useState(0);
+  const [animatedSourceCount, setSourceCount] = useState(0);
+  const [animatedAnswerLen, setAnswerLen] = useState(0);
+  const [animatedCited, setCited] = useState(false);
   const [replayKey, setReplayKey] = useState(0);
 
   const runRef = useRef(0);
@@ -47,18 +52,15 @@ export default function InteractiveDemo() {
   const segments = useMemo(() => parseBold(demo.answer), []);
   const plain = useMemo(() => segments.map((s) => s.text).join(""), [segments]);
   const question = demo.question;
+  const showComplete = inView && reduce;
+  const phase = showComplete ? "done" : animatedPhase;
+  const typed = showComplete ? question.length : animatedTyped;
+  const sourceCount = showComplete ? demo.sources.length : animatedSourceCount;
+  const answerLen = showComplete ? plain.length : animatedAnswerLen;
+  const cited = showComplete || animatedCited;
 
   useEffect(() => {
-    if (!inView) return;
-
-    if (reduce) {
-      setTyped(question.length);
-      setSourceCount(demo.sources.length);
-      setAnswerLen(plain.length);
-      setCited(true);
-      setPhase("done");
-      return;
-    }
+    if (!inView || reduce) return;
 
     const id = ++runRef.current;
     let cancelled = false;
@@ -103,8 +105,9 @@ export default function InteractiveDemo() {
       setPhase("done");
     }
 
-    run();
+    const start = setTimeout(run, 0);
     return () => {
+      clearTimeout(start);
       cancelled = true;
     };
   }, [inView, replayKey, reduce, question, plain]);
@@ -119,8 +122,6 @@ export default function InteractiveDemo() {
       : phase === "done"
       ? "Answer ready"
       : "Ready";
-
-  let remaining = answerLen;
 
   return (
     <section id="demo" className="relative px-4 py-24 sm:px-6 sm:py-32">
@@ -192,9 +193,8 @@ export default function InteractiveDemo() {
                           {segments.map((seg, i) => {
                             const show = Math.max(
                               0,
-                              Math.min(seg.text.length, remaining)
+                              Math.min(seg.text.length, answerLen - seg.offset)
                             );
-                            remaining -= seg.text.length;
                             const visible = seg.text.slice(0, show);
                             if (!visible) return null;
                             return (

@@ -116,6 +116,7 @@ def delete_chunks_for_file(user_id: str, source_file: str) -> None:
             return
         client.delete(
             collection_name=COLLECTION_NAME,
+            wait=True,
             points_selector=Filter(
                 must=[
                     FieldCondition(key="user_id", match=MatchValue(value=user_id)),
@@ -131,6 +132,7 @@ def delete_chunks_for_file(user_id: str, source_file: str) -> None:
         )
     except Exception as e:
         print(f"[store] delete_chunks_for_file failed: {e}")
+        raise
 
 
 def store_chunks(

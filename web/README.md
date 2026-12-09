@@ -11,6 +11,8 @@ npm install
 npm run dev
 ```
 
+Open `http://localhost:3000`. The dev script binds to `localhost` so Clerk's same-origin workspace rewrite stays inside the Next.js server.
+
 ## Env (`web/.env.local`)
 
 ```env
@@ -19,7 +21,7 @@ CLERK_SECRET_KEY=
 NEXT_PUBLIC_BASE_API_URL=http://localhost:8000
 ```
 
-`NEXT_PUBLIC_BASE_API_URL` must point at the FastAPI server. Never commit `.env.local`.
+`NEXT_PUBLIC_BASE_API_URL` must point at the FastAPI server in development and production. Set it to `http://localhost:7860` if the local API is listening on port 7860. Never commit `.env.local`.
 
 ## Behavior (as implemented)
 

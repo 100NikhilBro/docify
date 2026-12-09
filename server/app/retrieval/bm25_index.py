@@ -1,9 +1,12 @@
 from typing import Optional, List
 import os
 import json
+import re
 import threading
+from pathlib import Path
 
 from rank_bm25 import BM25Okapi
+from app.ingestion.artifacts import parsed_artifact
 
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,6 +21,10 @@ _lock = threading.Lock()
 _user_indexes = {}
 
 
+def _terms(text: str):
+    return re.findall(r"\w+", text.casefold())
+
+
 def _load_chunks_internal_user(user_id: str):
     """Internal helper to load user-specific chunks from disk."""
     user_parsed_dir = os.path.join(BASE_DIR, "data", "parsed", user_id)
@@ -25,22 +32,23 @@ def _load_chunks_internal_user(user_id: str):
         return [], []
 
     new_chunks = []
-    json_files = [
-        f for f in os.listdir(user_parsed_dir)
-        if f.endswith(".json")
-    ]
+    source_dir = Path(BASE_DIR, "data", "cleaned_pdfs", user_id)
+    if not source_dir.is_dir():
+        return [], []
 
-    for file in json_files:
-        path = os.path.join(user_parsed_dir, file)
+    for source in sorted(source_dir.iterdir()):
+        path = parsed_artifact(user_parsed_dir, source.name)
+        if not source.is_file() or path is None or not path.is_file():
+            continue
         try:
             with open(path, "r", encoding="utf-8") as f:
                 chunks = json.load(f)
-                new_chunks.extend(chunks)
+                new_chunks.extend(chunk for chunk in chunks if chunk.get("source_file") == source.name)
         except Exception as e:
-            print(f"Error loading parsed file {path} for user {user_id}: {e}")
+            print(f"Error loading parsed source {path} for user {user_id}: {e}")
 
     new_tokenized_chunks = [
-        chunk["text"].lower().split()
+        _terms(chunk["text"])
         for chunk in new_chunks
     ]
     return new_chunks, new_tokenized_chunks
@@ -80,16 +88,19 @@ def bm25_search(
     if not current_bm25:
         return []
 
-    tokenized_query = query.lower().split()
+    tokenized_query = _terms(query)
+    query_terms = set(tokenized_query)
 
     # Perform scores calculation lock-free on captured references
     scores = current_bm25.get_scores(
         tokenized_query
     )
 
-    scored_results = list(
-        zip(current_chunks, scores)
-    )
+    scored_results = [
+        (chunk, score)
+        for chunk, score, frequencies in zip(current_chunks, scores, current_bm25.doc_freqs)
+        if not query_terms.isdisjoint(frequencies)
+    ]
 
     if selected_files:
         selected_files_set = set(selected_files)

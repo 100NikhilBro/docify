@@ -2,15 +2,11 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
 const isProtectedRoute = createRouteMatcher(["/workspace(.*)", "/app(.*)"]);
 
-const handler = clerkMiddleware(async (auth, req) => {
+export const proxy = clerkMiddleware(async (auth, req) => {
   if (isProtectedRoute(req)) {
     await auth.protect();
   }
 });
-
-export function proxy(request: any, event: any) {
-  return handler(request, event);
-}
 
 export const config = {
   matcher: [

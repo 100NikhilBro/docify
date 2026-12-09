@@ -2,25 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useAuth } from "@clerk/nextjs";
-
-const getApiBaseUrl = () => {
-  const nodeEnv = (
-    process.env.NEXT_PUBLIC_NODE_ENV ||
-    process.env.NODE_ENV ||
-    "development"
-  ).toLowerCase();
-  if (nodeEnv === "production") {
-    return (
-      process.env.NEXT_PUBLIC_BASE_API_URL ||
-      process.env.NEXT_BASE_API_URL ||
-      process.env.NEXT_PUBLIC_API_URL ||
-      "https://pdf-rag-wjgd.onrender.com"
-    );
-  }
-  return "http://localhost:7860";
-};
-
-const API_BASE = getApiBaseUrl();
+import { API_BASE } from "../lib/api-base";
 
 export interface Citation {
   source: string;
@@ -39,28 +21,22 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
   const [txtContent, setTxtContent] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [currentPage, setCurrentPage] = useState<number>(1);
+  const currentPage = citation?.page ?? 1;
   const [isExcerptExpanded, setIsExcerptExpanded] = useState<boolean>(true);
   const [retryKey, setRetryKey] = useState<number>(0);
 
-  useEffect(() => {
-    if (citation) {
-      setCurrentPage(citation.page);
-      setIsExcerptExpanded(true);
-    }
-  }, [citation?.source, citation?.page]);
+  const source = citation?.source;
 
   useEffect(() => {
     let active = true;
     let currentUrl: string | null = null;
 
-    if (citation?.source) {
-      setIsLoading(true);
-      setLoadError(false);
-      setPdfUrl(null);
-      setTxtContent(null);
-
+    if (source) {
       const fetchFile = async () => {
+        setIsLoading(true);
+        setLoadError(false);
+        setPdfUrl(null);
+        setTxtContent(null);
         try {
           const token = await getToken();
           const headers: Record<string, string> = {};
@@ -69,7 +45,7 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
           }
 
           const res = await fetch(
-            `${API_BASE}/files/pdf?filename=${encodeURIComponent(citation.source)}`,
+            `${API_BASE}/files/pdf?filename=${encodeURIComponent(source)}`,
             { headers }
           );
 
@@ -78,7 +54,7 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
             return;
           }
 
-          const isTxt = citation.source.toLowerCase().endsWith(".txt");
+          const isTxt = source.toLowerCase().endsWith(".txt");
           if (isTxt) {
             const text = await res.text();
             if (active) {
@@ -99,16 +75,14 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
         }
       };
 
-      fetchFile();
+      const load = setTimeout(fetchFile, 0);
+      return () => {
+        clearTimeout(load);
+        active = false;
+        if (currentUrl) URL.revokeObjectURL(currentUrl);
+      };
     }
-
-    return () => {
-      active = false;
-      if (currentUrl) {
-        URL.revokeObjectURL(currentUrl);
-      }
-    };
-  }, [citation?.source, getToken, retryKey]);
+  }, [source, getToken, retryKey]);
 
   const isOpen = citation !== null;
 

@@ -110,8 +110,10 @@ class TestHandlersResolve(unittest.TestCase):
             cleaned = os.path.join(tmp, "data", "cleaned_pdfs", "u1")
             os.makedirs(parsed)
             os.makedirs(cleaned)
-            open(os.path.join(parsed, "deck.json"), "w").close()
-            open(os.path.join(parsed, "memo.json"), "w").close()
+            with open(os.path.join(parsed, "deck.json"), "w") as file:
+                file.write('[{"source_file":"deck.pptx"}]')
+            with open(os.path.join(parsed, "memo.json"), "w") as file:
+                file.write('[{"source_file":"memo.docx"}]')
             open(os.path.join(cleaned, "deck.pptx"), "w").close()
             open(os.path.join(cleaned, "memo.docx"), "w").close()
 
@@ -177,17 +179,19 @@ class TestCacheRequiresVectors(unittest.TestCase):
 
             with patch.object(cache_mod, "BASE_DIR", tmp):
                 with patch.object(cache_mod, "CACHE_DIR", os.path.join(tmp, "cache")):
-                    cache_mod.set_cached_entry("abc", filename, parsed, user_id=user)
+                    digest = cache_mod.compute_file_hash(os.path.join(cleaned_dir, filename))
+                    cache_mod.set_cached_entry(digest, filename, parsed, user_id=user)
+                    cache_mod.mark_indexed(digest, user_id=user)
                     with patch(
                         "app.vectorstore.store.has_vectors_for_file",
                         return_value=False,
                     ):
-                        self.assertFalse(cache_mod.is_cached("abc", user_id=user))
+                        self.assertFalse(cache_mod.is_cached(digest, user_id=user))
                     with patch(
                         "app.vectorstore.store.has_vectors_for_file",
                         return_value=True,
                     ):
-                        self.assertTrue(cache_mod.is_cached("abc", user_id=user))
+                        self.assertTrue(cache_mod.is_cached(digest, user_id=user))
 
 
 if __name__ == "__main__":

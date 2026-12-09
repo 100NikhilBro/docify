@@ -60,6 +60,23 @@ Specialized Handler OR Hybrid Retrieval
 
 Specialized handlers support document summaries, aggregation, and comparisons. General questions use the hybrid retrieval pipeline.
 
+### Chat guardrails
+
+- `/chat` rejects blank questions, questions over 8,000 characters, and lists over 50 selected files. Explicit selections must exist in the authenticated user's source directory.
+- Shared Gemini calls enable medium-and-above filtering for harassment, hate speech, sexually explicit content, and dangerous content. Chat shows a safety notice if Gemini blocks the prompt or stops generation. Text already streamed before a late block remains visible.
+- With `GROQ_API_KEY` configured, eligible text requests can fall back to Groq after a temporary Gemini failure. Groq receives the shared untrusted-content instructions and applies its own provider safety policies. A safety block, an already-started stream, and metadata requests remain on the original provider path.
+- The backend checks bracketed citations against the source and page or timestamp available to the answering path. Unsupported citations are replaced in the stream. This checks references, while the model still determines whether the evidence supports each claim.
+
+### Experimental CLI (not production)
+
+`server/main.py` → `ask_agentic_question` (planner + multi-query evidence gather).
+
+- Marked **experimental** in module docstrings.
+- **Not** wired to HTTP `/chat`.
+- There is **no** reflection loop module; older docs that claimed one were incorrect.
+
+Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.process_pdfs_to_md`.
+
 ---
 
 ## Features
@@ -126,6 +143,7 @@ Create `server/.env`:
 ```env
 NODE_ENV=development
 GEMINI_API_KEY=
+GROQ_API_KEY=
 JINA_API_KEY=
 
 QDRANT_URL=http://localhost:6333

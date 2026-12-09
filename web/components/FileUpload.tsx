@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/nextjs";
+import { API_BASE } from "../lib/api-base";
 
 type JobStatus = "queued" | "uploading" | "processing" | "completed" | "failed";
 
@@ -14,26 +15,6 @@ interface UploadTask {
   jobId: string | null;
   error: string | null;
 }
-
-const getApiBaseUrl = () => {
-  const nodeEnv = (
-    process.env.NEXT_PUBLIC_NODE_ENV || 
-    process.env.NODE_ENV || 
-    "development"
-  ).toLowerCase().replace(/"/g, "");
-
-  if (nodeEnv === "production") {
-    return (
-      process.env.NEXT_PUBLIC_BASE_API_URL ||
-      process.env.NEXT_BASE_API_URL ||
-      process.env.NEXT_PUBLIC_API_URL ||
-      "https://pdf-rag-wjgd.onrender.com"
-    );
-  }
-  return "http://localhost:7860";
-};
-
-const API_BASE = getApiBaseUrl();
 
 export default function FileUpload({
   mode = "card",
@@ -94,7 +75,8 @@ export default function FileUpload({
 
   useEffect(() => {
     if (isLoaded && userId) {
-      fetchUploadedFiles();
+      const load = setTimeout(fetchUploadedFiles, 0);
+      return () => clearTimeout(load);
     }
   }, [isLoaded, userId, fetchUploadedFiles]);
 
@@ -195,7 +177,9 @@ export default function FileUpload({
       const data = await response.json();
       
       if (data.status === "cached") {
+        const indexedFilename = data.filename || task.filename;
         updateTaskStatus(task.id, {
+          filename: indexedFilename,
           status: "completed",
           progress: 100,
           jobId: null,
@@ -203,7 +187,7 @@ export default function FileUpload({
         fetchUploadedFiles();
         // Automatically add cached file to selection
         setSelectedFiles((prev) => 
-          prev.includes(task.filename) ? prev : [...prev, task.filename]
+          prev.includes(indexedFilename) ? prev : [...prev, indexedFilename]
         );
       } else {
         updateTaskStatus(task.id, {
@@ -232,7 +216,8 @@ export default function FileUpload({
   // Effect to automatically run the queue sequentially
   useEffect(() => {
     if (!activeTask && nextTask) {
-      uploadFileTask(nextTask);
+      const start = setTimeout(() => uploadFileTask(nextTask), 0);
+      return () => clearTimeout(start);
     }
   }, [uploadTasks, activeTask, nextTask, uploadFileTask]);
 
@@ -362,6 +347,7 @@ export default function FileUpload({
     if (files) {
       handleFilesSelected(files);
     }
+    e.currentTarget.value = "";
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -786,4 +772,3 @@ export default function FileUpload({
     </div>
   );
 }
-

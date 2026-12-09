@@ -11,12 +11,15 @@ Uses rule-based keyword matching first (zero latency, no LLM call).
 Falls back to a lightweight LLM classification only for ambiguous queries.
 """
 
+import asyncio
+import re
 from typing import Literal
 
-from app.llm.gemini import generate_answer_async
+from app.llm.gemini import GeminiSafetyBlocked, generate_answer_async
 from app.logging_utils import get_logger, log_exception
 
 logger = get_logger("docify.router")
+CLASSIFIER_TIMEOUT_SECONDS = 8
 
 
 QueryIntent = Literal[
@@ -51,6 +54,12 @@ _COMPARISON_KEYWORDS = frozenset([
     "which is better", "both documents", "differences",
 ])
 
+_IDENTIFIER_LOOKUP = re.compile(
+    r"\b(?:what\s+(?:is|was)|find|show(?:\s+me)?|give\s+me)\s+"
+    r"(?:the\s+)?(?:invoice|order|account|contract|reference|tracking|serial)\s+"
+    r"(?:number|id)\b"
+)
+
 
 async def classify_query(
     question: str,
@@ -69,17 +78,21 @@ async def classify_query(
     q = question.lower()
 
     # ── Fast path: rule-based heuristics ─────────────────────────────
+    if len(active_files) > 1 and any(kw in q for kw in _COMPARISON_KEYWORDS):
+        logger.info("classify.rule comparison")
+        return "comparison"
+
     if any(kw in q for kw in _SUMMARY_KEYWORDS):
         logger.info("classify.rule document_summary")
         return "document_summary"
 
+    if _IDENTIFIER_LOOKUP.search(q):
+        logger.info("classify.rule identifier_lookup")
+        return "chunk_retrieval"
+
     if any(kw in q for kw in _AGGREGATION_KEYWORDS):
         logger.info("classify.rule aggregation")
         return "aggregation"
-
-    if any(kw in q for kw in _COMPARISON_KEYWORDS) and len(active_files) > 1:
-        logger.info("classify.rule comparison")
-        return "comparison"
 
     # ── Slow path: LLM fallback for ambiguous queries ────────────────
     prompt = (
@@ -94,12 +107,17 @@ async def classify_query(
     )
 
     try:
-        raw = await generate_answer_async(prompt)
+        raw = await asyncio.wait_for(generate_answer_async(prompt), timeout=CLASSIFIER_TIMEOUT_SECONDS)
         result = (raw or "").strip().lower()
         valid = {"chunk_retrieval", "document_summary", "aggregation", "comparison"}
         intent = result if result in valid else "chunk_retrieval"
         logger.info("classify.llm raw=%r intent=%s", (raw or "")[:80], intent)
         return intent
+    except GeminiSafetyBlocked:
+        raise
+    except TimeoutError:
+        logger.warning("classify.timeout; using chunk retrieval")
+        return "chunk_retrieval"
     except Exception as e:
         log_exception(logger, "classify.llm", e)
         return "chunk_retrieval"

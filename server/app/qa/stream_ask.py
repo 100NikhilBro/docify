@@ -12,8 +12,10 @@ from app.qa.query_rewriter import (
 )
 
 from app.llm.gemini import (
+    GeminiSafetyBlocked,
     stream_answer_async
 )
+from app.qa.citations import chunk_references, validate_citation_stream
 
 from app.qa.ask import build_context
 
@@ -101,63 +103,14 @@ async def stream_question(
                 time.perf_counter() - t,
             )
 
-            context = build_context(chunks)
+            if not chunks:
+                final_answer = "I couldn't find evidence in the available documents to answer this question."
+                yield final_answer
 
-            image_paths = []
-            page_renders = []
-
-            for chunk in chunks:
-                images = chunk.get("images", [])
-                image_paths.extend(images)
-                page_render = chunk.get("page_render")
-                if page_render:
-                    page_renders.append(page_render)
-
-            image_paths = list(set(image_paths))
-            page_renders = list(set(page_renders))
-
-            prompt = f"""
-You are a helpful AI assistant answering questions from documents.
-
-Answer in clean markdown format. Use:
-- **bold** for key terms
-- bullet points for lists
-- code blocks for any code/technical content
-
-Only answer from the provided context. If uncertain, say so. 
-Exception: If the user asks to solve, answer, or complete questions/tasks/assignments that are listed or found within the document (e.g., a test paper or problem set) and the document itself does not contain the answers/solutions, you should use your own knowledge to solve and answer them, while clearly noting that you are solving/answering the questions from the document using external knowledge.
-
-QUESTION:
-{question}
-
-REWRITTEN QUESTION:
-{rewritten_question}
-
-CONTEXT:
-{context}
-
-Provide a well-formatted answer in markdown. List sources at the end as:
-**Sources:** [file.pdf, page X], [file2.pdf, page Y]
-
-If you quote or reference a YouTube video, include the exact timestamp in the format [MM:SS] as a citation, like:
-**Sources:** [YouTube - Title (ID).txt, 12:34]
-"""
-
-            t = time.perf_counter()
-            token_count = 0
-            async for token in stream_answer_async(
-                prompt,
-                image_paths=image_paths + page_renders
-            ):
-                token_count += 1
-                final_answer += token
-                yield token
-            logger.info(
-                "chat.gemini_stream tokens=%s chars=%s in %.2fs",
-                token_count,
-                len(final_answer),
-                time.perf_counter() - t,
-            )
+            else:
+                async for token in _stream_rag_answer(question, rewritten_question, chunks):
+                    final_answer += token
+                    yield token
 
         logger.info(
             "chat.ok total=%.2fs answer_chars=%s",
@@ -165,6 +118,13 @@ If you quote or reference a YouTube video, include the exact timestamp in the fo
             len(final_answer),
         )
 
+    except GeminiSafetyBlocked:
+        logger.info("chat.safety_blocked")
+        notice = "This request or response was stopped by the content safety filter."
+        if final_answer:
+            notice = f"\n\n{notice}"
+        final_answer += notice
+        yield notice
     except Exception as e:
         log_exception(logger, "chat.pipeline", e)
         error_msg = (
@@ -189,3 +149,62 @@ If you quote or reference a YouTube video, include the exact timestamp in the fo
         )
     except Exception as e:
         log_exception(logger, "chat.persist", e)
+
+
+async def _stream_rag_answer(question, rewritten_question, chunks):
+    context = build_context(chunks)
+
+    image_paths = []
+    page_renders = []
+
+    for chunk in chunks:
+        images = chunk.get("images", [])
+        image_paths.extend(images)
+        page_render = chunk.get("page_render")
+        if page_render:
+            page_renders.append(page_render)
+
+    image_paths = list(set(image_paths))
+    page_renders = list(set(page_renders))
+
+    prompt = f"""
+You are a helpful AI assistant answering questions from documents.
+
+Answer in clean markdown format. Use:
+- **bold** for key terms
+- bullet points for lists
+- code blocks for any code/technical content
+
+Only answer from the provided context. If uncertain, say so.
+Exception: If the user asks to solve, answer, or complete questions/tasks/assignments that are listed or found within the document (e.g., a test paper or problem set) and the document itself does not contain the answers/solutions, you should use your own knowledge to solve and answer them, while clearly noting that you are solving/answering the questions from the document using external knowledge.
+
+QUESTION:
+{question}
+
+REWRITTEN QUESTION:
+{rewritten_question}
+
+CONTEXT:
+{context}
+
+Provide a well-formatted answer in markdown. List sources at the end as:
+**Sources:** [file.pdf, page X], [file2.pdf, page Y]
+
+If you quote or reference a YouTube video, include the exact timestamp in the format [MM:SS] as a citation, like:
+**Sources:** [YouTube - Title (ID).txt, 12:34]
+"""
+
+    t = time.perf_counter()
+    token_count = 0
+    tokens = stream_answer_async(
+        prompt,
+        image_paths=image_paths + page_renders
+    )
+    async for token in validate_citation_stream(tokens, chunk_references(chunks)):
+        token_count += 1
+        yield token
+    logger.info(
+        "chat.gemini_stream fragments=%s in %.2fs",
+        token_count,
+        time.perf_counter() - t,
+    )

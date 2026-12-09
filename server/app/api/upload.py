@@ -965,6 +965,8 @@ import json
 import re
 import glob
 import tempfile
+import threading
+from pathlib import Path
 import yt_dlp
 import imageio_ffmpeg
 from datetime import datetime
@@ -981,6 +983,7 @@ from app.ingestion.cache import (
     set_cached_entry,
     mark_indexed,
 )
+from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock, legacy_parsed_artifact, pending_artifact
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1127,30 +1130,37 @@ async def validate_file_size(file: UploadFile) -> bytes:
     return contents
 
 
-async def save_file(file: UploadFile, contents: bytes, user_id: str) -> str:
-    """Save uploaded file to disk."""
-    safe_filename = os.path.basename(file.filename)
-    user_input_dir = os.path.join(BASE_DIR, "data", "cleaned_pdfs", user_id)
-    os.makedirs(user_input_dir, exist_ok=True)
-    filepath = os.path.join(user_input_dir, safe_filename)
-
-    with open(filepath, "wb") as f:
-        f.write(contents)
-
-    return safe_filename
+def _save_source(filename: str, contents: bytes, user_id: str, job_id: str) -> None:
+    source = Path(BASE_DIR, "data", "cleaned_pdfs", user_id, filename)
+    pending = pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename)
+    with document_lock(user_id, filename):
+        source.parent.mkdir(parents=True, exist_ok=True)
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        temporary = source.parent / f".{job_id}.upload"
+        try:
+            temporary.write_bytes(contents)
+            pending.write_text(job_id, encoding="utf-8")
+            temporary.replace(source)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Optional[str] = None) -> None:
     """Background task to process PDF through the pipeline."""
+    with document_lock(user_id, filename):
+        _process_document_revision(filename, job_id, user_id, pdf_hash)
+
+
+def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_hash: Optional[str]) -> None:
     job = _get_job(job_id)
     if not job:
         return
 
     # Scope all paths dynamically by user_id
     user_input_dir = os.path.join(BASE_DIR, "data", "cleaned_pdfs", user_id)
-    user_parsed_dir = os.path.join(BASE_DIR, "data", "parsed", user_id)
-    user_image_dir = os.path.join(BASE_DIR, "data", "images", user_id)
-    user_page_render_dir = os.path.join(BASE_DIR, "data", "page_renders", user_id)
+    user_parsed_dir = os.path.join(BASE_DIR, "data", "parsed", user_id, ARTIFACT_NAMESPACE)
+    user_image_dir = os.path.join(BASE_DIR, "data", "images", user_id, ARTIFACT_NAMESPACE)
+    user_page_render_dir = os.path.join(BASE_DIR, "data", "page_renders", user_id, ARTIFACT_NAMESPACE)
 
     os.makedirs(user_input_dir, exist_ok=True)
     os.makedirs(user_parsed_dir, exist_ok=True)
@@ -1158,6 +1168,9 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
     os.makedirs(user_page_render_dir, exist_ok=True)
 
     try:
+        pending = pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename)
+        if not pending.is_file() or pending.read_text(encoding="utf-8") != job_id:
+            raise ValueError("Document processing was superseded by a newer upload or deletion.")
         job.status = JobStatus.PROCESSING
         _update_job(job)
 
@@ -1173,7 +1186,7 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
         is_docx = ext == ".docx"
         is_pptx = ext == ".pptx"
         
-        name_without_ext = os.path.splitext(filename)[0]
+        artifact_name = filename
 
         if is_pdf:
             # -------------------------
@@ -1183,7 +1196,7 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
 
             pdf_image_dir = os.path.join(
                 user_image_dir,
-                name_without_ext
+                artifact_name
             )
 
             image_map = extract_images_from_pdf(pdf_path, pdf_image_dir)
@@ -1196,7 +1209,7 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
 
             pdf_render_dir = os.path.join(
                 user_page_render_dir,
-                name_without_ext
+                artifact_name
             )
 
             page_render_map = render_pdf_pages(pdf_path, pdf_render_dir)
@@ -1235,7 +1248,7 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
                     extract_images_from_docx,
                 )
                 text_content = extract_text_from_docx(pdf_path)
-                pdf_image_dir = os.path.join(user_image_dir, name_without_ext)
+                pdf_image_dir = os.path.join(user_image_dir, artifact_name)
                 image_map = extract_images_from_docx(pdf_path, pdf_image_dir)
                 documents = [Document(
                     text=text_content,
@@ -1256,7 +1269,7 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
                     extract_pptx_documents,
                     extract_images_from_pptx,
                 )
-                pdf_image_dir = os.path.join(user_image_dir, name_without_ext)
+                pdf_image_dir = os.path.join(user_image_dir, artifact_name)
                 image_map = extract_images_from_pptx(pdf_path, pdf_image_dir)
                 documents = extract_pptx_documents(pdf_path)
                 print(
@@ -1278,17 +1291,24 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
             image_map,
             page_render_map
         )
+        if not chunks:
+            raise ValueError("The uploaded document has no indexable content.")
 
         # -------------------------
         # Step 5: Save Chunks
         # -------------------------
         output_path = os.path.join(
             user_parsed_dir,
-            f"{name_without_ext}.json"
+            f"{artifact_name}.json"
         )
 
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(chunks, f, ensure_ascii=False, indent=2)
+        temporary_path = os.path.join(user_parsed_dir, f"{job_id}.tmp")
+        try:
+            with open(temporary_path, "w", encoding="utf-8") as f:
+                json.dump(chunks, f, ensure_ascii=False, indent=2)
+            os.replace(temporary_path, output_path)
+        finally:
+            Path(temporary_path).unlink(missing_ok=True)
 
         print(f"[{job_id}] Saved chunks to {output_path}")
 
@@ -1301,11 +1321,10 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
         # -------------------------
         from app.ingestion.index_chunks import index_single_file
 
-        index_single_file(output_path, user_id=user_id)
+        index_single_file(output_path, user_id=user_id, reload_keywords=False)
         print(f"[{job_id}] Indexed chunks to vector store")
 
         # ── Launch metadata generation in background (non-blocking) ──
-        import threading
         from app.agent.metadata_generator import generate_and_save_metadata
 
         def _run_metadata_bg(bg_chunks, bg_filename, bg_user_id, bg_job_id):
@@ -1338,6 +1357,15 @@ def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Opt
 
         if pdf_hash:
             mark_indexed(pdf_hash, user_id=user_id)
+
+        if not os.path.isfile(pdf_path):
+            raise FileNotFoundError("The source was deleted during indexing.")
+        pending.unlink()
+        from app.retrieval.bm25_index import reload_index
+        try:
+            reload_index(user_id)
+        except Exception as error:
+            print(f"[{job_id}] Failed to reload BM25 after publication: {error}")
 
         job.status = JobStatus.COMPLETED
         job.completed_at = datetime.utcnow()
@@ -1395,9 +1423,10 @@ async def upload_pdf(
             }
         )
 
-    filename = await save_file(file, contents, user_id=user_id)
-
+    from app.api.paths import sanitize_filename
+    filename = sanitize_filename(file.filename)
     job_id = str(uuid.uuid4())
+    await asyncio.to_thread(_save_source, filename, contents, user_id, job_id)
     job = Job(job_id=job_id, filename=filename, user_id=user_id)
     _register_job(job)
 
@@ -1455,80 +1484,104 @@ async def list_uploaded_files(user_id: str = "default_tenant") -> JSONResponse:
 
 
 async def delete_uploaded_file(filename: str, user_id: str) -> JSONResponse:
-    """Delete an uploaded file and all its artifacts/DB connections cleanly."""
-    import shutil
-    from app.vectorstore.supabase_client import delete_document, delete_chat_sessions_by_file
-    from app.vectorstore.qdrant_client import client as qdrant_client
-    from qdrant_client.models import Filter, FieldCondition, MatchValue
-    from app.retrieval.bm25_index import reload_index
-    from app.ingestion.cache import delete_cache_by_filename
-    from app.api.paths import sanitize_filename, resolve_under_user_dir
+    """Delete a document after any writer for that filename releases its lock."""
+    from app.api.paths import sanitize_filename
 
     filename = sanitize_filename(filename)
-    name_without_ext = os.path.splitext(filename)[0]
+    return await asyncio.to_thread(_delete_under_document_lock, filename, user_id)
+
+
+def _delete_under_document_lock(filename: str, user_id: str) -> JSONResponse:
+    # Keep both lock ownership and cleanup in the same worker, even if the
+    # HTTP request is cancelled while waiting on the blocking operations.
+    with document_lock(user_id, filename):
+        return asyncio.run(_delete_document_resources(filename, user_id))
+
+
+async def _delete_document_resources(filename: str, user_id: str) -> JSONResponse:
+    import shutil
+    from app.vectorstore.supabase_client import delete_document, delete_chat_sessions_by_file
+    from app.vectorstore.store import delete_chunks_for_file
+    from app.retrieval.bm25_index import reload_index
+    from app.ingestion.cache import delete_cache_by_filename
+    from app.api.paths import resolve_under_user_dir
+
+    parsed_dir = resolve_under_user_dir(os.path.join(BASE_DIR, "data", "parsed"), user_id)
+    legacy = legacy_parsed_artifact(parsed_dir, filename)
     # 1. Disk cleanup (paths must remain under the caller's tenant directories)
     user_input_path = resolve_under_user_dir(
         os.path.join(BASE_DIR, "data", "cleaned_pdfs"), user_id, filename=filename
     )
     user_parsed_path = resolve_under_user_dir(
-        os.path.join(BASE_DIR, "data", "parsed"), user_id, filename=f"{name_without_ext}.json"
+        os.path.join(BASE_DIR, "data", "parsed"), user_id, ARTIFACT_NAMESPACE, filename=f"{filename}.json"
     )
     user_image_path = resolve_under_user_dir(
-        os.path.join(BASE_DIR, "data", "images"), user_id, name_without_ext
+        os.path.join(BASE_DIR, "data", "images"), user_id, ARTIFACT_NAMESPACE, filename
     )
     user_page_render_path = resolve_under_user_dir(
-        os.path.join(BASE_DIR, "data", "page_renders"), user_id, name_without_ext
+        os.path.join(BASE_DIR, "data", "page_renders"), user_id, ARTIFACT_NAMESPACE, filename
     )
     user_metadata_path = resolve_under_user_dir(
-        os.path.join(BASE_DIR, "data", "metadata"), user_id, filename=f"{name_without_ext}.json"
+        os.path.join(BASE_DIR, "data", "metadata"), user_id, ARTIFACT_NAMESPACE, filename=f"{filename}.json"
     )
 
+    failures = []
     try:
         if os.path.exists(user_input_path):
             os.remove(user_input_path)
         if os.path.exists(user_parsed_path):
             os.remove(user_parsed_path)
+        pending_artifact(parsed_dir, filename).unlink(missing_ok=True)
+        if legacy:
+            legacy.unlink(missing_ok=True)
+            for directory in ("images", "page_renders"):
+                artifact = Path(BASE_DIR, "data", directory, user_id, legacy.stem)
+                if artifact.is_dir():
+                    shutil.rmtree(artifact)
+            Path(BASE_DIR, "data", "metadata", user_id, legacy.name).unlink(missing_ok=True)
         if os.path.exists(user_image_path):
-            shutil.rmtree(user_image_path, ignore_errors=True)
+            shutil.rmtree(user_image_path)
         if os.path.exists(user_page_render_path):
-            shutil.rmtree(user_page_render_path, ignore_errors=True)
+            shutil.rmtree(user_page_render_path)
         if os.path.exists(user_metadata_path):
             os.remove(user_metadata_path)
     except Exception as disk_err:
+        failures.append("disk")
         print(f"Disk cleanup error during file deletion: {disk_err}")
 
     # 2. Qdrant cleanup
     try:
-        qdrant_client.delete(
-            collection_name="pdf_rag",
-            points_selector=Filter(
-                must=[
-                    FieldCondition(key="user_id", match=MatchValue(value=user_id)),
-                    FieldCondition(key="source_file", match=MatchValue(value=filename))
-                ]
-            )
-        )
+        delete_chunks_for_file(user_id, filename)
     except Exception as qdrant_err:
+        failures.append("vectors")
         print(f"Qdrant cleanup error during file deletion: {qdrant_err}")
 
     # 3. Reload BM25 index
     try:
         reload_index(user_id)
     except Exception as bm25_err:
+        failures.append("keyword index")
         print(f"BM25 reload error during file deletion: {bm25_err}")
 
     # 4. Cache eviction
     try:
         delete_cache_by_filename(filename, user_id=user_id)
     except Exception as cache_err:
+        failures.append("upload cache")
         print(f"Cache eviction error during file deletion: {cache_err}")
 
     # 5. Database cleanup
     try:
-        await delete_document(user_id, filename)
-        await delete_chat_sessions_by_file(user_id, filename)
+        document_deleted = await delete_document(user_id, filename)
+        sessions_deleted = await delete_chat_sessions_by_file(user_id, filename)
+        if not (document_deleted and sessions_deleted):
+            failures.append("database")
     except Exception as db_err:
+        failures.append("database")
         print(f"Database cleanup error during file deletion: {db_err}")
+
+    if failures:
+        return JSONResponse(status_code=503, content={"detail": "Document cleanup is incomplete. Please retry deletion."})
 
     return JSONResponse(
         status_code=200,
@@ -1811,17 +1864,14 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
 
             # Save the clean text document to disk
             filename = f"YouTube - {safe_title} ({item_id}).txt"
-            filepath = os.path.join(user_input_dir, filename)
-
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(full_content)
+            file_bytes = full_content.encode("utf-8")
+            _save_source(filename, file_bytes, user_id, job_id)
 
         # Update job with the actual filename
         job.filename = filename
         _update_job(job)
 
         # Compute file hash for caching
-        file_bytes = full_content.encode("utf-8")
         file_hash = compute_bytes_hash(file_bytes)
 
         # Delegate indexing to standard pipeline

@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/nextjs";
+import { API_BASE } from "../lib/api-base";
 import MarkdownRenderer from "./MarkdownRenderer";
 import FileUpload from "./FileUpload";
 import PdfViewerPanel, { type Citation } from "./PdfViewerPanel";
@@ -17,26 +18,6 @@ interface ChatSession {
   filename: string | null;
   created_at: string;
 }
-
-const getApiBaseUrl = () => {
-  const nodeEnv = (
-    process.env.NEXT_PUBLIC_NODE_ENV || 
-    process.env.NODE_ENV || 
-    "development"
-  ).toLowerCase().replace(/"/g, "");
-
-  if (nodeEnv === "production") {
-    return (
-      process.env.NEXT_PUBLIC_BASE_API_URL ||
-      process.env.NEXT_BASE_API_URL ||
-      process.env.NEXT_PUBLIC_API_URL ||
-      "https://pdf-rag-wjgd.onrender.com"
-    );
-  }
-  return "http://localhost:7860";
-};
-
-const API_BASE = getApiBaseUrl();
 
 export default function ChatInterface() {
   const { getToken, isLoaded, userId } = useAuth();
@@ -77,8 +58,11 @@ export default function ChatInterface() {
         activeSession.filename &&
         !uploadedFiles.includes(activeSession.filename)
       ) {
-        setCurrentSessionId(null);
-        setMessages([]);
+        const reset = setTimeout(() => {
+          setCurrentSessionId(null);
+          setMessages([]);
+        }, 0);
+        return () => clearTimeout(reset);
       }
     }
   }, [sessions, uploadedFiles, currentSessionId]);
@@ -153,8 +137,8 @@ export default function ChatInterface() {
           }
           const response = await fetch(`${API_BASE}/chat/sessions/${currentSessionId}/messages`, { headers });
           if (response.ok) {
-            const data = await response.json();
-            setMessages(data.map((m: any) => ({
+            const data: Message[] = await response.json();
+            setMessages(data.map((m) => ({
               role: m.role,
               content: m.content
             })));
@@ -166,8 +150,6 @@ export default function ChatInterface() {
         }
       };
       fetchMessages();
-    } else if (!currentSessionId) {
-      setMessages([]);
     }
   }, [currentSessionId, isLoaded, userId, getToken]);
 
@@ -249,6 +231,20 @@ export default function ChatInterface() {
         }),
       });
 
+      if (response.status === 409) {
+        setMessages((prev) => [...prev, {
+          role: "assistant",
+          content: "A selected document is not indexed yet. Check its upload status and try again.",
+        }]);
+        return;
+      }
+      if (response.status === 422 || response.status === 404) {
+        const content = response.status === 404
+          ? "A selected document is unavailable. Refresh your document list and try again."
+          : "Enter a question of up to 8,000 characters and select at most 50 valid documents.";
+        setMessages((prev) => [...prev, { role: "assistant", content }]);
+        return;
+      }
       if (!response.ok) throw new Error("Failed to get response");
 
       const reader = response.body?.getReader();
@@ -272,9 +268,10 @@ export default function ChatInterface() {
         }
 
         assistantMessage += decoder.decode(value, { stream: true });
+        const content = assistantMessage;
         setMessages((prev) => [
           ...prev.slice(0, -1),
-          { role: "assistant", content: assistantMessage },
+          { role: "assistant", content },
         ]);
       }
     } catch (err) {
@@ -661,6 +658,7 @@ export default function ChatInterface() {
         `}
       >
         <PdfViewerPanel
+          key={JSON.stringify([activeCitation?.source, activeCitation?.page])}
           citation={activeCitation}
           onClose={() => setActiveCitation(null)}
         />
@@ -669,4 +667,3 @@ export default function ChatInterface() {
     </div>
   );
 }
-

@@ -1,6 +1,7 @@
 import os
 import json
 import hashlib
+from app.ingestion.artifacts import pending_artifact
 from typing import Optional, Dict, Any
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -84,13 +85,14 @@ def is_cached(file_hash: str, user_id: str = "default_tenant") -> bool:
         else ""
     )
 
-    if not (os.path.exists(parsed_path) and (not pdf_path or os.path.exists(pdf_path))):
+    if not (entry.get("indexed_at") and filename and os.path.isfile(parsed_path)):
         return False
-
-    if not filename:
+    if pending_artifact(os.path.join(BASE_DIR, "data", "parsed", user_id), filename).is_file():
         return False
 
     try:
+        if compute_file_hash(pdf_path) != file_hash:
+            return False
         from app.vectorstore.store import has_vectors_for_file
 
         if not has_vectors_for_file(user_id, filename):

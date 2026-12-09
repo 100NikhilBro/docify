@@ -1,7 +1,7 @@
 import os
 from dotenv import load_dotenv
 import time
-from typing import Optional, List
+from typing import Annotated, Optional, List
 from pathlib import Path
 
 # Load server/.env before any app modules that construct Gemini clients.
@@ -17,12 +17,12 @@ load_app_env()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fastapi import FastAPI, UploadFile, BackgroundTasks, Depends
+from fastapi import FastAPI, UploadFile, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.responses import StreamingResponse
 
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.qa.stream_ask import stream_question
 from app.api.auth import get_current_user
@@ -41,6 +41,7 @@ from app.api.upload import (
     upload_youtube_url
 )
 from app.api.paths import sanitize_filename, resolve_under_user_dir
+from app.ingestion.artifacts import ARTIFACT_NAMESPACE, parsed_artifact, pending_artifact
 
 
 class YouTubeRequest(BaseModel):
@@ -87,14 +88,27 @@ app.add_middleware(
 
 
 class ChatRequest(BaseModel):
-    question: str
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
     session_id: Optional[str] = None
-    selected_files: Optional[List[str]] = None
+    selected_files: Optional[List[str]] = Field(default=None, max_length=50)
 
 
 @app.post("/chat")
 async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
     from app.logging_utils import get_logger
+
+    selected_files = list(dict.fromkeys(request.selected_files or []))
+    sources_dir = Path(BASE_DIR, "data", "cleaned_pdfs").resolve()
+    root = (sources_dir / user_id).resolve()
+    for filename in selected_files:
+        if not filename or len(filename) > 255 or any(char in filename for char in "/\\:\x00"):
+            raise HTTPException(status_code=422, detail="Invalid selected document name.")
+        # Check the tenant's source directory before any Gemini calls or retrieval.
+        source = (root / filename).resolve()
+        if root.parent != sources_dir or source.parent != root or not source.is_file():
+            raise HTTPException(status_code=404, detail="A selected document is unavailable.")
+        if pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename).is_file():
+            raise HTTPException(status_code=409, detail="A selected document is not indexed yet. Check its upload status and try again.")
 
     log = get_logger("docify.api")
     log.info(
@@ -110,7 +124,7 @@ async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
             request.question,
             user_id=user_id,
             session_id=request.session_id,
-            selected_files=request.selected_files
+            selected_files=selected_files or None
         ):
             yield token
 
@@ -209,20 +223,29 @@ async def all_jobs(user_id: str = Depends(get_current_user)):
     return get_all_jobs(user_id=user_id)
 
 
+def _page_render_dir(filename: str, user_id: str):
+    source = resolve_under_user_dir(os.path.join(BASE_DIR, "data", "cleaned_pdfs"), user_id, filename=filename)
+    if not os.path.isfile(source):
+        return None
+    parsed_dir = resolve_under_user_dir(os.path.join(BASE_DIR, "data", "parsed"), user_id)
+    parsed = parsed_artifact(parsed_dir, filename)
+    if parsed is None or not parsed.is_file():
+        return None
+    base = os.path.join(BASE_DIR, "data", "page_renders")
+    if parsed.parent.name == ARTIFACT_NAMESPACE:
+        return resolve_under_user_dir(base, user_id, ARTIFACT_NAMESPACE, filename)
+    return resolve_under_user_dir(base, user_id, parsed.stem)
+
+
 @app.get("/files/preview")
 async def get_page_preview(filename: str, page: int, user_id: str = Depends(get_current_user)):
     """Serve a pre-rendered PNG thumbnail for a specific page of an uploaded PDF."""
     safe_filename = sanitize_filename(filename)
-    stem = os.path.splitext(safe_filename)[0]
-    page_render_dir = resolve_under_user_dir(
-        os.path.join(BASE_DIR, "data", "page_renders"),
-        user_id,
-        stem,
-    )
-    image_path = resolve_under_user_dir(page_render_dir, filename=f"page_{page}.png")
-
-    if os.path.exists(image_path):
-        return FileResponse(image_path, media_type="image/png")
+    page_render_dir = _page_render_dir(safe_filename, user_id)
+    if page_render_dir:
+        image_path = resolve_under_user_dir(page_render_dir, filename=f"page_{page}.png")
+        if os.path.exists(image_path):
+            return FileResponse(image_path, media_type="image/png")
 
     return JSONResponse(status_code=404, content={"message": "Preview not found"})
 
@@ -251,15 +274,10 @@ async def get_pdf_file(filename: str, user_id: str = Depends(get_current_user)):
 async def get_file_info(filename: str, user_id: str = Depends(get_current_user)):
     """Get metadata about an uploaded PDF, including total page count from pre-renders."""
     safe_filename = sanitize_filename(filename)
-    stem = os.path.splitext(safe_filename)[0]
-    page_render_dir = resolve_under_user_dir(
-        os.path.join(BASE_DIR, "data", "page_renders"),
-        user_id,
-        stem,
-    )
+    page_render_dir = _page_render_dir(safe_filename, user_id)
 
     total_pages = 0
-    if os.path.exists(page_render_dir):
+    if page_render_dir and os.path.isdir(page_render_dir):
         png_files = [f for f in os.listdir(page_render_dir) if f.startswith("page_") and f.endswith(".png")]
         total_pages = len(png_files)
 

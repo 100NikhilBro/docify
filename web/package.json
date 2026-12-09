@@ -9,7 +9,7 @@
   },
   "homepage": "https://github.com/100NikhilBro/docify",
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --hostname localhost",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"
