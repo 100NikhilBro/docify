@@ -29,11 +29,8 @@ def _env_flag(name: str) -> bool:
 
 def _mock_auth_allowed() -> bool:
     """Mock tokens are only for local development / tests."""
-    if _env_flag("ALLOW_MOCK_AUTH"):
-        return True
-    # Default deny when NODE_ENV is unset (safer for misconfigured deploys)
     node_env = os.getenv("NODE_ENV", "").strip().lower()
-    return node_env in {"development", "test", "dev"}
+    return node_env in {"development", "test", "dev"} and _env_flag("ALLOW_MOCK_AUTH")
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -49,8 +46,7 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     FastAPI dependency to extract and verify the Clerk user_id from the Authorization header.
 
     Missing or invalid credentials always return 401. There is no anonymous default_tenant
-    fallback. Mock tokens are accepted only when ALLOW_MOCK_AUTH is set or NODE_ENV is
-    development/test.
+    fallback. Mock tokens require both a development/test environment and ALLOW_MOCK_AUTH.
     """
     if not credentials or not credentials.credentials:
         raise _unauthorized("Authentication required")

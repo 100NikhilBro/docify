@@ -14,14 +14,15 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient, models
 
-from app.agent import handlers, router
+from app.agent import handlers, planner, router
+from app.agent.evidence import EvidenceCoverage
 from app.agent.metadata_generator import METADATA_POLICY_VERSION
 from app.api import server
 from app.api import upload
 from app.ingestion import cache
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock, pending_artifact
 from app.llm import gemini
-from app.qa import query_rewriter, stream_ask
+from app.qa import claim_verification, query_rewriter, stream_ask
 from app.retrieval import bm25_index, parent_retrieval, reranker, retrieve
 from app.vectorstore import store, supabase_client
 
@@ -75,12 +76,28 @@ class TestQueryScenarios(unittest.TestCase):
         self.history = self.enterContext(patch.object(query_rewriter, "get_history_async", new_callable=AsyncMock, return_value=[]))
         self.one_shot = self.enterContext(patch.object(router, "generate_answer_async", new_callable=AsyncMock, return_value="chunk_retrieval"))
         self.handler_model = self.enterContext(patch.object(handlers, "generate_answer_async", new_callable=AsyncMock))
+        self.verifier = self.enterContext(patch.object(
+            claim_verification, "generate_answer_async", side_effect=self.approve_fixture_draft,
+        ))
         self.prompts = []
         self.reply = []
         self.enterContext(patch.object(stream_ask, "stream_answer_async", self.model_stream))
         self.enterContext(patch.object(handlers, "stream_answer_async", self.model_stream))
         self.enterContext(patch.dict(server.app.dependency_overrides, {server.get_current_user: lambda: USER}))
         self.http = self.enterContext(TestClient(server.app))
+
+    async def approve_fixture_draft(self, prompt, **kwargs):
+        payload = json.loads(prompt)
+        evidence = payload["evidence"]
+        question = payload["question"]
+        if "cancel" in question.lower() or "policy" in question.lower():
+            sources = [item["index"] for item in evidence if "cancellation" in item["text"]]
+        else:
+            sources = []
+        return json.dumps({"claims": [
+            {"index": candidate["index"], "sources": sources or list(range(len(evidence)))}
+            for candidate in payload["candidates"]
+        ]})
 
     async def model_stream(self, prompt, **kwargs):
         self.prompts.append(prompt)
@@ -105,6 +122,43 @@ class TestQueryScenarios(unittest.TestCase):
         self.assertNotIn("Private canary", self.prompts[0])
         self.persist.assert_awaited()
 
+    def test_unsupported_claim_with_a_valid_page_is_withheld(self):
+        self.reply = [
+            "North permits cancellation for 730 days. [North 2025.pdf, page 1]\n",
+            "North offers a 30-day cancellation window. [North 2025.pdf, page 1]",
+        ]
+
+        async def review(prompt, **kwargs):
+            payload = json.loads(prompt)
+            self.assertIn("730 days", payload["candidates"][0]["text"])
+            index = next(i for i, item in enumerate(payload["evidence"]) if "30-day" in item["text"])
+            return json.dumps({"claims": [
+                {"index": 1, "sources": [index]},
+            ]})
+
+        self.verifier.side_effect = review
+        answer = self.ask("When can North customers cancel?", [NORTH])
+        self.assertNotIn("730 days", answer)
+        self.assertIn("30-day cancellation window. [North 2025.pdf, page 1]", answer)
+        self.assertNotIn("730 days", self.persist.await_args.args[1])
+
+    def test_verifier_cannot_add_claims_or_out_of_scope_citations(self):
+        self.reply = ["North offers cancellation. The invoice is 4021."]
+        self.verifier.side_effect = None
+        self.verifier.return_value = json.dumps({"claims": [
+            {"index": 0, "sources": [999]},
+            {"index": 99, "sources": [0]},
+        ]})
+        self.assertIn("no evidence", self.ask("Can North customers cancel?", [NORTH]))
+
+    def test_verification_failure_withholds_unchecked_draft(self):
+        self.reply = ["North permits cancellation for 730 days."]
+        self.verifier.side_effect = None
+        self.verifier.return_value = "invalid JSON"
+        answer = self.ask("Can North customers cancel?", [NORTH])
+        self.assertIn("verify the draft", answer)
+        self.assertNotIn("730 days", answer)
+
     def test_multifile_rag_rewrites_followup_and_includes_both_sources(self):
         self.history.return_value = [{"role": "assistant", "content": "We discussed cancellation windows."}]
         rewrite = self.enterContext(patch.object(query_rewriter, "generate_answer_async", new_callable=AsyncMock,
@@ -116,19 +170,64 @@ class TestQueryScenarios(unittest.TestCase):
         self.embed.assert_awaited_once()
         self.assertIn("We discussed cancellation windows", rewrite.await_args.args[0])
 
+    def test_chat_agents_follow_linked_evidence_within_the_selected_files(self):
+        question = "When is the Aurora invoice due? Cite the bundle mapping and the billing schedule."
+        seed = {"id": "seed", "source_file": NORTH, "page": 1, "text": "Aurora uses billing code P-381."}
+        linked = {"id": "linked", "source_file": SOUTH, "page": 2, "text": "P-381 is due after 47 days."}
+        plan = json.dumps([question.upper(), "billing schedule P-381", "broken branch", "invoice deadline"])
+        self.reply = ["Aurora uses P-381 and its invoices are due after 47 days."]
+        with (
+            patch.object(planner, "generate_answer_async", return_value=plan) as model,
+            patch.object(stream_ask, "retrieve_per_file_async",
+                         side_effect=[[seed], [linked, seed], TimeoutError(), [linked]]) as search,
+        ):
+            answer = self.ask(question, [NORTH, SOUTH])
+        self.assertIn("47 days", answer)
+        self.assertIn(f"[{NORTH}, page 1]", answer)
+        self.assertIn(f"[{SOUTH}, page 2]", answer)
+        self.assertIn("P-381", model.await_args.args[0])
+        self.assertIs(model.await_args.kwargs["response_schema"], planner.SEARCH_PLAN_SCHEMA)
+        self.assertEqual([call.args[0] for call in search.await_args_list],
+                         [question, "billing schedule P-381", "broken branch", "invoice deadline"])
+        for call in search.await_args_list:
+            self.assertEqual(call.kwargs["selected_files"], [NORTH, SOUTH])
+            self.assertEqual(call.kwargs["user_id"], USER)
+        self.assertEqual(self.prompts[0].count("CHUNK_ID: seed"), 1)
+        self.verifier.assert_awaited_once()
+        self.assertEqual(self.persist.await_args.args[1], answer)
+
     def test_youtube_rag_accepts_transcript_timestamp_and_rejects_invented_time(self):
         self.reply = [f"Export from Billing. [{VIDEO}, 02:30] [{VIDEO}, 08:59]"]
         answer = self.ask("Where can I export invoices?", [VIDEO])
         self.assertIn("02:30]", answer)
         self.assertNotIn("08:59", answer)
 
-    def test_summary_uses_metadata_and_only_cites_available_summary(self):
+    def test_youtube_reassigns_wrong_timestamp_to_supporting_segment(self):
+        chunk = {
+            "id": "video-segment", "source_file": VIDEO, "page": 1,
+            "text": "[02:30] Export invoices in Billing. [04:00] Change your profile photo.",
+        }
+        self.reply = [f"Export invoices in Billing. [{VIDEO}, 04:00]"]
+
+        async def review(prompt, **kwargs):
+            first, second = json.loads(prompt)["evidence"]
+            self.assertIn("Export invoices", first["text"])
+            self.assertNotIn("Export invoices", second["text"])
+            return json.dumps({"claims": [{"index": 0, "sources": [first["index"]]}]})
+
+        self.verifier.side_effect = review
+        with patch.object(stream_ask, "retrieve_per_file_async", return_value=[chunk]):
+            answer = self.ask("How do I export invoices?", [VIDEO])
+        self.assertIn("02:30]", answer)
+        self.assertNotIn("04:00]", answer)
+
+    def test_summary_uses_metadata_and_verifies_against_original_page(self):
         self.reply = [f"Cancellation is covered. [{NORTH}, Summary] [{NORTH}, page 99]"]
         answer = self.ask("Give me an overview of North's policy.", [NORTH])
         self.handler_model.assert_not_awaited()
         self.embed.assert_not_awaited()
         self.assertIn("30-day cancellation", self.prompts[0])
-        self.assertIn(f"[{NORTH}, Summary]", answer)
+        self.assertIn(f"[{NORTH}, page 1]", answer)
         self.assertNotIn("page 99", answer)
 
     def test_summary_falls_back_to_parsed_pages_without_metadata(self):
@@ -136,7 +235,7 @@ class TestQueryScenarios(unittest.TestCase):
         self.reply = [f"South permits cancellation for 14 days. [{SOUTH}, Summary]"]
         answer = self.ask("Summarize South's policy.", [SOUTH])
         self.assertIn("14-day cancellation", self.handler_model.await_args.args[0])
-        self.assertIn(f"[{SOUTH}, Summary]", answer)
+        self.assertIn(f"[{SOUTH}, page 1]", answer)
 
     def test_comparison_recovers_from_malformed_model_json(self):
         self.handler_model.return_value = "cancellation period, spending"
@@ -146,29 +245,56 @@ class TestQueryScenarios(unittest.TestCase):
         self.assertIn(f"[{NORTH}, page 1]", answer)
         self.assertIn(f"[{SOUTH}, page 1]", answer)
 
-    def test_aggregation_uses_table_metadata(self):
-        self.metadata.write_text(json.dumps({"policy_version": METADATA_POLICY_VERSION, "has_structured_data": True, "tables": [{"hardware": 120, "software": 80}]}), encoding="utf-8")
-        self.handler_model.return_value = f"$200. [{NORTH}, Document] [{NORTH}, page 99]"
+    def test_comparison_states_verified_disagreement_when_the_draft_only_lists_values(self):
+        north = handlers.load_all_parsed_chunks(NORTH, USER)[0]
+        amendment = dict(
+            north, id="amendment", source_file=SOUTH,
+            text="North offers a 21-day cancellation window. No revision date or priority is given.",
+        )
+        evidence = EvidenceCoverage([north, amendment], {}, [], False)
+        self.handler_model.return_value = '["North cancellation window"]'
+        self.reply = [f"The original says 30 days. [{NORTH}, page 1]\n"
+                      f"The amendment says 21 days. [{SOUTH}, page 1]"]
+        self.verifier.side_effect = None
+        question = "Compare the North cancellation windows and tell me which applies."
+        with patch.object(handlers, "gather_comparison_evidence", return_value=evidence):
+            for sources, should_report in (
+                ([0, 1], True), ([], False), ([0, 0], False), ([0, 5], False), ([0, True], False),
+            ):
+                with self.subTest(sources=sources):
+                    self.verifier.return_value = json.dumps({
+                        "claims": [{"index": 0, "sources": [0]}, {"index": 1, "sources": [1]}],
+                        "unresolved_conflict_sources": sources,
+                    })
+                    answer = self.ask(question, [NORTH, SOUTH])
+                    self.assertIn("30 days", answer)
+                    self.assertIn("21 days", answer)
+                    if should_report:
+                        self.assertTrue(answer.endswith(
+                            f"The sources disagree, and it is unclear which version applies. "
+                            f"[{NORTH}, page 1] [{SOUTH}, page 1]"
+                        ))
+                    else:
+                        self.assertNotIn("The sources disagree", answer)
+
+    def test_aggregation_uses_page_evidence_even_with_table_metadata(self):
+        self.metadata.write_text(json.dumps({
+            "policy_version": METADATA_POLICY_VERSION,
+            "has_structured_data": True,
+            "tables": [{"hardware": 999, "software": 80}],
+        }), encoding="utf-8")
+        self.handler_model.return_value = f"Hardware $120 and software $80. [{NORTH}, page 2]"
+        self.reply = ["March expenses totaled $200."]
         answer = self.ask("Calculate total March expenses.", [NORTH])
         self.assertIn("$200", answer)
-        self.assertIn(f"[{NORTH}, Document]", answer)
-        self.assertNotIn("page 99", answer)
-        self.assertIn('"hardware": 120', self.handler_model.await_args.args[0])
-        self.assertEqual(self.prompts, [])
-
-    def test_aggregation_falls_back_to_map_reduce_when_table_is_insufficient(self):
-        self.metadata.write_text(json.dumps({"policy_version": METADATA_POLICY_VERSION, "has_structured_data": True, "tables": [{"hardware": 120}]}), encoding="utf-8")
-        self.handler_model.side_effect = ["NEEDS_FULL_SCAN", "North $120 hardware + $80 software on page 2."]
-        self.reply = [f"$200. [{NORTH}, page 2]"]
-        answer = self.ask("Calculate total March expenses.", [NORTH])
         self.assertIn("software $80", self.handler_model.await_args.args[0])
-        self.assertIn("$120 hardware + $80 software", self.prompts[0])
-        self.assertIn(f"[{NORTH}, page 2]", answer)
+        self.assertNotIn("999", self.handler_model.await_args.args[0])
+        self.assertIn(f"[{NORTH}, page 2]", self.prompts[0])
 
     def test_stream_reports_a_late_safety_stop_and_drops_pending_citation(self):
         self.reply = ["Partial answer [North 2025.pdf, pa", gemini.GeminiSafetyBlocked()]
         answer = self.ask("When can I cancel?", [NORTH])
-        self.assertIn("Partial answer", answer)
+        self.assertNotIn("Partial answer", answer)
         self.assertIn("content safety filter", answer)
         self.assertNotIn("[North", answer)
 
@@ -208,8 +334,8 @@ class TestQueryScenarios(unittest.TestCase):
             ("Aggregation", "Calculate the combined hardware and software spend in March across the two reports.", [NORTH, SOUTH], ("350",)),
         )
 
-        async def live_generate(prompt):
-            return await asyncio.wait_for(gemini.generate_answer_async(prompt), timeout=40)
+        async def live_generate(prompt, **kwargs):
+            return await asyncio.wait_for(gemini.generate_answer_async(prompt, **kwargs), timeout=40)
 
         async def live_stream(prompt, **kwargs):
             async with asyncio.timeout(45):
@@ -242,7 +368,7 @@ class TestQueryScenarios(unittest.TestCase):
         self.handler_model.assert_not_awaited()
 
     def test_compare_totals_uses_comparison_for_two_documents(self):
-        self.handler_model.return_value = '["March spending"]'
+        self.handler_model.return_value = '["March hardware costs"]'
         self.ask("Compare the total March expenses across these reports.", [NORTH, SOUTH])
         self.assertIn("You are a document comparison assistant", self.prompts[0])
         self.assertIn("$200", self.prompts[0])
@@ -256,6 +382,24 @@ class TestQueryScenarios(unittest.TestCase):
                 self.ask(question, [NORTH, SOUTH])
                 self.assertIn(f"Comparison topics:\n{question}", self.prompts[-1])
         self.assertEqual(len(self.prompts), 4)
+
+    def test_comparison_plan_cannot_expand_selected_scope(self):
+        question = "Compare the cancellation policies."
+        allowed = handlers.load_all_parsed_chunks(NORTH, USER) + handlers.load_all_parsed_chunks(SOUTH, USER)
+        self.handler_model.side_effect = [
+            '{"queries":["notice"],"selected_files":["private.pdf"],"user_id":"other"}',
+            '[" cancellation ", "CANCELLATION", "private.pdf cancellation", "pricing", "deadlines", "overflow"]',
+        ]
+        with patch.object(retrieve, "retrieve_chunks_async", new_callable=AsyncMock, return_value=allowed) as search:
+            self.ask(question, [NORTH, SOUTH])
+            self.ask(question, [NORTH, SOUTH])
+        self.assertEqual([call.args[0] for call in search.await_args_list],
+                         [question, "cancellation", "private.pdf cancellation", "pricing", "deadlines",
+                          "private.pdf cancellation pricing deadlines"])
+        for call in search.await_args_list:
+            self.assertEqual(call.kwargs["selected_files"], [NORTH, SOUTH])
+            self.assertEqual(call.kwargs["user_id"], USER)
+        self.assertEqual(self.handler_model.await_args.kwargs["response_schema"].max_items, 4)
 
     def test_failed_map_batch_does_not_present_complete_total(self):
         self.handler_model.side_effect = [RuntimeError("batch timed out"), "South: $150."]
@@ -279,8 +423,21 @@ class TestQueryScenarios(unittest.TestCase):
         self.metadata.write_text(json.dumps({"policy_version": METADATA_POLICY_VERSION, "has_structured_data": True, "tables": [{"total": 200}]}), encoding="utf-8")
         self.handler_model.return_value = "North: $200; South: $150."
         self.reply = ["Combined total: $350."]
+
+        async def review(prompt, **kwargs):
+            payload = json.loads(prompt)
+            sources = [
+                i for i, item in enumerate(payload["evidence"])
+                if item["citation"].endswith(", page 2]")
+            ]
+            return json.dumps({"claims": [{"index": 0, "sources": sources}]})
+
+        self.verifier.side_effect = review
         answer = self.ask("Calculate combined March expenses.", [NORTH, SOUTH])
         self.assertIn("Combined total: $350", answer)
+        self.assertIn(f"[{NORTH}, page 2]", answer)
+        self.assertIn(f"[{SOUTH}, page 2]", answer)
+        self.assertNotIn("page 1]", answer)
         self.assertIn("[North 2025.pdf, page 2]", self.handler_model.await_args.args[0])
         self.assertIn("[South 2025.pdf, page 2]", self.handler_model.await_args.args[0])
 
@@ -315,7 +472,7 @@ class TestQueryScenarios(unittest.TestCase):
             answer = self.ask("When can I cancel?")
             self.assertNotIn("30-day cancellation", self.prompts[-1])
             self.assertNotIn(f"SOURCE_FILE: {NORTH}", self.prompts[-1])
-            self.assertEqual(answer, "Fixture answer.")
+            self.assertTrue(answer.startswith("Fixture answer."))
             self.assertEqual(self.http.delete(f"/upload/files/{NORTH}").status_code, 200)
             self.assertFalse(store.has_vectors_for_file(USER, NORTH))
 
@@ -477,16 +634,55 @@ class TestQueryScenarios(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.content, expected)
 
-    def test_comparison_requires_evidence_for_each_document(self):
-        self.handler_model.return_value = '["notice", "cost"]'
+    def test_comparison_retries_only_the_gap_and_keeps_the_successful_search(self):
+        self.handler_model.return_value = '["cancellation", "March hardware"]'
         north = handlers.load_all_parsed_chunks(NORTH, USER)
-        for results, message in (
-            ([RuntimeError("fixture timeout"), north], "Please try again"),
-            ([north, north], "enough evidence"),
-            ([RuntimeError("fixture timeout"), RuntimeError("fixture timeout")], "Please try again"),
-        ):
-            with self.subTest(message=message), patch.object(retrieve, "retrieve_chunks_async", new_callable=AsyncMock, side_effect=results):
-                self.assertIn(message, self.ask("Compare the cancellation windows.", [NORTH, SOUTH]))
+        south = handlers.load_all_parsed_chunks(SOUTH, USER)
+        self.reply = ["Both sources were examined."]
+        with patch.object(retrieve, "retrieve_chunks_async", side_effect=[north[:1], RuntimeError("timeout"), south]) as search:
+            answer = self.ask("Compare the cancellation windows and March hardware costs.", [NORTH, SOUTH])
+            self.assertIn("Both sources were examined.", answer)
+            self.assertNotIn("Partial", answer)
+        self.assertEqual(search.await_count, 3)
+        self.assertEqual(search.await_args.args, ("March hardware",))
+        self.assertEqual(search.await_args.kwargs["selected_files"], [SOUTH])
+        self.assertEqual(search.await_args.kwargs["user_id"], USER)
+        self.assertIn("30-day cancellation", self.prompts[0])
+        self.assertIn("March hardware $90", self.prompts[0])
+        self.assertIn("Missing topics: []", self.prompts[0])
+
+    def test_comparison_keeps_partial_evidence_and_excludes_unrelated_hits(self):
+        self.handler_model.return_value = '["cancellation", "March hardware"]'
+        north = handlers.load_all_parsed_chunks(NORTH, USER)[0]
+        unrelated = {"id": "fixture-unrelated", "source_file": SOUTH, "page": 10,
+                     "text": "Warehouse moves scheduled for Tuesday"}
+        self.reply = ["North allows 30 days. [North 2025.pdf, page 1]"]
+        with patch.object(retrieve, "retrieve_chunks_async", side_effect=[[north, unrelated], RuntimeError("timeout"), []]) as search:
+            answer = self.ask("Compare the cancellation windows and March hardware costs.", [NORTH, SOUTH])
+        self.assertIn("Some searches failed", answer)
+        self.assertIn("[North 2025.pdf, page 1]", answer)
+        self.assertIn('Missing topics: ["March hardware"]', self.prompts[0])
+        self.assertIn('Missing sources: ["South 2025.pdf"]', self.prompts[0])
+        self.assertNotIn("Warehouse moves", self.prompts[0])
+        self.assertEqual(search.await_count, 3)
+
+    def test_comparison_skips_retry_when_other_search_already_covers_the_gap(self):
+        self.handler_model.return_value = '["cancellation", "March hardware"]'
+        all_chunks = handlers.load_all_parsed_chunks(NORTH, USER) + handlers.load_all_parsed_chunks(SOUTH, USER)
+        self.reply = ["Both topics covered."]
+        with patch.object(retrieve, "retrieve_chunks_async", side_effect=[all_chunks, RuntimeError("timeout")]) as search:
+            self.assertIn("Both topics covered.", self.ask("Compare cancellation and March hardware costs.", [NORTH, SOUTH]))
+        self.assertEqual(search.await_count, 2)
+        self.assertIn("Missing topics: []", self.prompts[0])
+
+    def test_comparison_distinguishes_an_outage_from_no_matches(self):
+        self.handler_model.return_value = '["cancellation"]'
+        unrelated = {"id": "bad", "source_file": NORTH, "text": "Warehouse deliveries scheduled for Tuesday"}
+        for results, expected in (([[unrelated], []], "couldn't find enough evidence"),
+                                  ([RuntimeError("timeout"), RuntimeError("timeout")], "Please try again")):
+            with self.subTest(expected=expected), patch.object(retrieve, "retrieve_chunks_async", side_effect=results) as search:
+                self.assertIn(expected, self.ask("Compare the cancellation windows.", [NORTH, SOUTH]))
+                self.assertEqual(search.await_count, 2)
         self.assertEqual(self.prompts, [])
 
     def test_dense_outage_uses_keyword_matches_for_one_or_multiple_files(self):

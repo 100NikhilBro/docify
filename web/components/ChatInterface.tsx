@@ -19,6 +19,8 @@ interface ChatSession {
   created_at: string;
 }
 
+const HISTORY_UNAVAILABLE = "Chat history is temporarily unavailable. Please try again.";
+
 export default function ChatInterface() {
   const { getToken, isLoaded, userId } = useAuth();
 
@@ -34,6 +36,7 @@ export default function ChatInterface() {
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isCreatingSession, setIsCreatingSession] = useState(false);
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
+  const [storageMessage, setStorageMessage] = useState<string | null>(null);
 
   // Layout state for the restructured, decluttered workspace shell
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -80,6 +83,7 @@ export default function ChatInterface() {
         headers["Authorization"] = `Bearer ${token}`;
       }
       const response = await fetch(`${API_BASE}/chat/sessions`, { headers });
+      if (response.status === 503) setStorageMessage(HISTORY_UNAVAILABLE);
       if (response.ok) {
         const data = await response.json();
         setSessions(data || []);
@@ -101,6 +105,7 @@ export default function ChatInterface() {
             headers["Authorization"] = `Bearer ${token}`;
           }
           const response = await fetch(`${API_BASE}/chat/sessions`, { headers });
+          if (response.status === 503) setStorageMessage(HISTORY_UNAVAILABLE);
           if (response.ok) {
             const data = await response.json();
             setSessions(data || []);
@@ -136,6 +141,7 @@ export default function ChatInterface() {
             headers["Authorization"] = `Bearer ${token}`;
           }
           const response = await fetch(`${API_BASE}/chat/sessions/${currentSessionId}/messages`, { headers });
+          if (response.status === 503) setStorageMessage(HISTORY_UNAVAILABLE);
           if (response.ok) {
             const data: Message[] = await response.json();
             setMessages(data.map((m) => ({
@@ -174,10 +180,13 @@ export default function ChatInterface() {
         const data = await response.json();
         setSessions((prev) => [data, ...prev]);
         setCurrentSessionId(data.id);
+        setStorageMessage(null);
         return data;
       }
+      setStorageMessage(response.status === 503 ? HISTORY_UNAVAILABLE : "Could not create a chat session. Please try again.");
     } catch (err) {
       console.error("Error creating session:", err);
+      setStorageMessage("Could not create a chat session. Please try again.");
     } finally {
       setIsCreatingSession(false);
     }
@@ -189,6 +198,7 @@ export default function ChatInterface() {
     if (!questionToSend.trim() || isLoading || isStreaming) return;
 
     let sessionId = currentSessionId;
+    setStorageMessage(null);
     if (!overrideQuestion) {
       setQuestion("");
     }
@@ -205,7 +215,8 @@ export default function ChatInterface() {
         const primaryFile = selectedFiles.length > 0 ? selectedFiles[0] : null;
         const newSession = await handleCreateSession(title, primaryFile);
         if (!newSession) {
-          throw new Error("Failed to create chat session");
+          if (!overrideQuestion) setQuestion(questionToSend);
+          return;
         }
         sessionId = newSession.id;
       }
@@ -231,6 +242,12 @@ export default function ChatInterface() {
         }),
       });
 
+      if (response.status === 503) {
+        setMessages((prev) => prev.filter((message) => message !== userMessage));
+        setQuestion((current) => current || questionToSend);
+        setStorageMessage("Chat history is temporarily unavailable. Check the conversation before retrying.");
+        return;
+      }
       if (response.status === 409) {
         setMessages((prev) => [...prev, {
           role: "assistant",
@@ -465,6 +482,11 @@ export default function ChatInterface() {
         </div>
 
         {/* Messages Feed */}
+        {storageMessage && (
+          <p role="alert" className="px-4 py-2 text-sm text-foreground bg-surface-2 border-b border-border-subtle">
+            {storageMessage}
+          </p>
+        )}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
           {isLoadingMessages ? (
             <div className="h-full flex items-center justify-center flex-col gap-2">

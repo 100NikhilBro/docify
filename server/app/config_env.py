@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # server/app/config_env.py → server/
 SERVER_ROOT = Path(__file__).resolve().parent.parent
@@ -22,9 +22,8 @@ _loaded_mtime: float | None = None
 def load_app_env(*, force: bool = False) -> Path:
     """Load server/.env into os.environ.
 
-    If GEMINI_API_KEY is still missing/blank after a non-overriding load
-    (e.g. an empty value was inherited from the parent process), reload with
-    override=True so the file wins.
+    A blank inherited Gemini key can use the file value without overriding
+    process settings such as NODE_ENV and ALLOW_MOCK_AUTH.
     """
     global _loaded_mtime
 
@@ -38,7 +37,9 @@ def load_app_env(*, force: bool = False) -> Path:
     if path.is_file():
         load_dotenv(path, override=False)
         if not (os.getenv("GEMINI_API_KEY") or "").strip():
-            load_dotenv(path, override=True)
+            file_key = (dotenv_values(path).get("GEMINI_API_KEY") or "").strip()
+            if file_key:
+                os.environ["GEMINI_API_KEY"] = file_key
         _loaded_mtime = mtime
     else:
         # Fall back to cwd discovery for unusual layouts; still idempotent.

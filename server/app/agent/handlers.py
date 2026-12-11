@@ -385,10 +385,12 @@ from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from app.llm.gemini import GeminiSafetyBlocked, generate_answer_async, stream_answer_async
-from app.logging_utils import get_logger, log_exception
+from app.logging_utils import get_logger
 from app.agent.metadata_generator import METADATA_POLICY_VERSION
+from app.agent.evidence import gather_comparison_evidence
+from app.agent.planner import MAX_SEARCH_QUERIES, SEARCH_PLAN_SCHEMA, parse_search_plan
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, parsed_artifact
-from app.qa.citations import chunk_references, validate_citation_stream, validate_citations
+from app.qa.claim_verification import verify_claim_stream
 from app.qa.ask import build_context
 
 
@@ -488,27 +490,25 @@ async def handle_document_summary(
         return
 
     contexts = []
-    references = set()
+    evidence = []
     needs_fallback = []
 
-    # Try loading pre-computed summaries
     for filename in files:
+        chunks = load_all_parsed_chunks(filename, user_id)
+        if not chunks:
+            continue
+        evidence.extend(chunks)
         meta = load_metadata(filename, user_id)
         if meta and meta.get("summary"):
             contexts.append(f"--- Document: {filename} ---\n{meta['summary']}")
-            references.add((filename, "summary"))
         else:
-            needs_fallback.append(filename)
+            needs_fallback.append((filename, chunks))
 
     # On-demand fallback for docs without metadata yet
     if needs_fallback:
         fallback_tasks = []
 
-        for filename in needs_fallback:
-            chunks = load_all_parsed_chunks(filename, user_id)
-            if not chunks:
-                continue
-
+        for filename, chunks in needs_fallback:
             full_text = "\n\n".join(
                 f"[Page {c.get('page', '?')}]\n{c['text']}" for c in chunks
             )[:100_000]
@@ -533,7 +533,6 @@ async def handle_document_summary(
                     contexts.append(
                         f"--- Document: {filename} (generated on-demand) ---\n{result}"
                     )
-                    references.add((filename, "summary"))
                 elif isinstance(result, Exception):
                     print(
                         f"[handlers] Summary generation failed for "
@@ -559,10 +558,9 @@ async def handle_document_summary(
 
 User question: {question}
 
-Answer in clean markdown format. At the end, list sources as:
-**Sources:** [filename, Summary]"""
+Answer in short paragraphs with one factual claim per sentence."""
 
-    async for token in validate_citation_stream(stream_answer_async(prompt), references):
+    async for token in verify_claim_stream(stream_answer_async(prompt), question, evidence):
         yield token
 
 
@@ -573,45 +571,12 @@ async def handle_aggregation(
     active_files: list,
     user_id: str,
 ) -> AsyncIterator[str]:
-    """
-    For queries requiring mathematical calculation, counting, or totaling.
-
-    Strategy 1: Use pre-extracted tables for a single document.
-    Strategy 2: Extract from all parsed batches before generating a total.
-    """
+    """Extract and compute from page-level evidence in all selected files."""
     files = _resolve_active_files(active_files, user_id)
     if not files:
         yield "No documents are available to analyze."
         return
 
-    # A table from one file cannot establish coverage for a multi-file total.
-    if len(files) == 1:
-        filename = files[0]
-        meta = load_metadata(filename, user_id)
-
-        if meta and meta.get("has_structured_data") and meta.get("tables"):
-            table_prompt = (
-                f"You have access to structured tables extracted from '{filename}':\n\n"
-                f"{json.dumps(meta['tables'], indent=2)}\n\n"
-                f"User question: {question}\n\n"
-                f"If the answer can be fully computed from these tables, "
-                f"provide a step-by-step calculation with the final result.\n"
-                f"Cite the table source as [{filename}, Document].\n"
-                f"If the tables are insufficient, respond with exactly: NEEDS_FULL_SCAN"
-            )
-
-            try:
-                table_resp = await generate_answer_async(table_prompt)
-                if table_resp and table_resp.strip() and "NEEDS_FULL_SCAN" not in table_resp:
-                    yield validate_citations(table_resp, {(filename, "document")})
-                    return
-            except GeminiSafetyBlocked:
-                raise
-            except Exception as error:
-                log_exception(logger, "aggregation.table", error)
-                pass  # Fall through to map-reduce
-
-    # ── Strategy 2: Map-reduce over all chunks from disk ─────────────
     all_chunks = []
 
     for filename in files:
@@ -637,7 +602,7 @@ async def handle_aggregation(
             f"Extract all numerical values, dates, categories, and items "
             f"relevant to this question: '{question}'\n\n"
             f"From these document chunks:\n{batch_text}\n\n"
-            f"Return a structured list. If nothing relevant, say 'No relevant data.'"
+            f"Return each value with its exact [filename, page X] from above. If nothing relevant, say 'No relevant data.'"
         ))
 
     map_results = await asyncio.gather(*map_tasks, return_exceptions=True)
@@ -663,11 +628,11 @@ async def handle_aggregation(
         f"Extracted data:\n"
         + "\n".join(f"- {p}" for p in relevant_parts)
         + "\n\nProvide the final answer with step-by-step reasoning. "
-        f"Cite sources as [filename, page X] where possible.\n"
+        f"For each calculation cite every input page as [filename, page X]. Keep the final result and its qualifiers together.\n"
         f"Format as clean markdown."
     )
 
-    async for token in validate_citation_stream(stream_answer_async(reduce_prompt), chunk_references(all_chunks)):
+    async for token in verify_claim_stream(stream_answer_async(reduce_prompt), question, all_chunks):
         yield token
 
 
@@ -723,7 +688,7 @@ Available document context:
 
 User question: {question}
 
-Identify up to 3 specific concepts, sections, or topics
+Identify up to {MAX_SEARCH_QUERIES} distinct search queries, one per relevant concept, section, or topic,
 whose evidence should be retrieved to answer this question.
 
 For example:
@@ -735,68 +700,33 @@ Return ONLY a valid JSON array of strings.
 """
 
     try:
-        themes_raw = await generate_answer_async(theme_prompt)
-        raw = (themes_raw or "").strip()
-
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-
-        themes = json.loads(raw)
-        if not isinstance(themes, list) or not themes or not all(
-            isinstance(theme, str) and theme.strip() for theme in themes
-        ):
-            themes = [question]
-        else:
-            themes = [theme.strip() for theme in themes[:3]]
+        themes_raw = await generate_answer_async(theme_prompt, response_schema=SEARCH_PLAN_SCHEMA)
+        themes = parse_search_plan(themes_raw, question)
     except GeminiSafetyBlocked:
         raise
     except Exception:
         themes = [question]
 
-    # Retrieve evidence from the active documents.
-    from app.retrieval.retrieve import retrieve_chunks_async
-
-    retrieval_tasks = [
-        retrieve_chunks_async(
-            theme,
-            user_id=user_id,
-            selected_files=selected_files or files,
-            rerank_top_k=4,
-        )
-        for theme in themes[:3]
-    ]
-
-    theme_results = await asyncio.gather(
-        *retrieval_tasks,
-        return_exceptions=True,
+    coverage = await gather_comparison_evidence(
+        question, themes, user_id=user_id, selected_files=selected_files or files,
     )
-
-    all_evidence = []
-
-    for result in theme_results:
-        if isinstance(result, list):
-            all_evidence.extend(result)
-        elif isinstance(result, Exception):
-            print(f"[comparison] Retrieval failed: {result}")
-
-    # Deduplicate retrieved chunks.
-    seen = set()
-    unique_evidence = []
-    for chunk in all_evidence:
-        chunk_id = chunk.get("id")
-        if chunk_id and chunk_id not in seen:
-            seen.add(chunk_id)
-            unique_evidence.append(chunk)
-
-    covered_files = {chunk.get("source_file") for chunk in unique_evidence}
-    if not set(files).issubset(covered_files):
-        if any(isinstance(result, Exception) for result in theme_results):
+    if not coverage.chunks:
+        if coverage.retrieval_failed:
             yield "Comparison retrieval is temporarily incomplete. Please try again."
         else:
-            yield "I couldn't find enough evidence in every selected document to compare them."
+            yield "I couldn't find enough evidence in the selected documents to compare them."
         return
 
-    context = build_context(unique_evidence)
+    if coverage.missing_files or coverage.missing_queries:
+        if coverage.retrieval_failed:
+            yield "Some searches failed. This comparison covers only the evidence available.\n\n"
+        else:
+            yield "The selected documents provide only partial evidence for this comparison.\n\n"
+
+    topic_evidence = {
+        topic: [chunk["id"] for chunk in chunks] for topic, chunks in coverage.by_query.items()
+    }
+    context = build_context(coverage.chunks)
 
     comparison_prompt = f"""You are a document comparison assistant.
 
@@ -804,10 +734,14 @@ Compare the concepts, sections, or documents requested by the user.
 They may belong to the SAME document or DIFFERENT documents.
 
 Comparison topics:
-{', '.join(themes[:3])}
+{', '.join(themes)}
 
 Retrieved evidence:
 {context}
+
+Topic-to-evidence chunk IDs: {json.dumps(topic_evidence)}
+Missing topics: {json.dumps(coverage.missing_queries)}
+Missing sources: {json.dumps(coverage.missing_files)}
 
 User question:
 {question}
@@ -819,9 +753,14 @@ Instructions:
 4. Include examples from the retrieved evidence wherever available.
 5. Do not invent information absent from the evidence.
 6. Cite evidence as [filename, page X] wherever available.
+7. If sources give different values for the same fact, explicitly state that they conflict.
+   State separately whether the sources establish which value takes precedence.
+8. Explain which requested topics or sources are missing. Withhold overall conclusions that require them.
 
 Use clear markdown formatting.
 """
 
-    async for token in validate_citation_stream(stream_answer_async(comparison_prompt), chunk_references(unique_evidence)):
+    async for token in verify_claim_stream(
+        stream_answer_async(comparison_prompt), question, coverage.chunks, comparison=True,
+    ):
         yield token

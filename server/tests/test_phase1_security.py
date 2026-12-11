@@ -48,9 +48,7 @@ class TestAuth(unittest.TestCase):
     def test_mock_token_allowed_in_development(self):
         from app.api.auth import get_current_user
 
-        with patch.dict(os.environ, {"NODE_ENV": "development"}, clear=False):
-            os.environ.pop("ALLOW_MOCK_AUTH", None)
-            # Force re-read of env inside helpers; NODE_ENV already set
+        with patch.dict(os.environ, {"NODE_ENV": "development", "ALLOW_MOCK_AUTH": "true"}, clear=False):
             creds = HTTPAuthorizationCredentials(
                 scheme="Bearer", credentials="mock_test_token"
             )
@@ -78,18 +76,18 @@ class TestAuth(unittest.TestCase):
                     get_current_user(creds)
                 self.assertEqual(ctx.exception.status_code, 401)
 
-    def test_mock_allowed_via_explicit_flag_in_production(self):
+    def test_mock_flag_cannot_override_production_or_unknown_environment(self):
         from app.api.auth import get_current_user
 
-        with patch.dict(
-            os.environ,
-            {"NODE_ENV": "production", "ALLOW_MOCK_AUTH": "true"},
-            clear=False,
-        ):
-            creds = HTTPAuthorizationCredentials(
-                scheme="Bearer", credentials="mock_test_token"
-            )
-            self.assertEqual(get_current_user(creds), "mock_user_id")
+        for environment, flag in (("production", "true"), (" Production ", "yes"), ("", "true"), ("development", "")):
+            with self.subTest(environment=environment, flag=flag), patch.dict(
+                os.environ, {"NODE_ENV": environment, "ALLOW_MOCK_AUTH": flag},
+            ):
+                for token in ("mock_test_token", "mock_user_123", "invalid_mock_token"):
+                    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+                    with self.assertRaises(HTTPException) as error:
+                        get_current_user(creds)
+                    self.assertEqual(error.exception.status_code, 401)
 
     def test_audience_verified_when_clerk_jwt_aud_set(self):
         from app.api.auth import get_current_user

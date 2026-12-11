@@ -33,6 +33,7 @@ RUN mkdir -p /app/data && chown -R user:user /app/data
 
 # Use non-root user (UID 1000)
 USER user
+ENV NODE_ENV=production
 
 EXPOSE 7860
 

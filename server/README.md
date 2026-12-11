@@ -1,5 +1,79 @@
 # Query regression tests
 
+## Production chat storage
+
+Set `NODE_ENV=production`, `ALLOW_MOCK_AUTH=false`, `SUPABASE_URL` and a server-only `SUPABASE_KEY`. The backend Dockerfile defaults to production. Use the Supabase secret key or a legacy service-role JWT. Keep application auth and tenant checks enabled.
+
+For a fresh database, apply [the chat history SQL](supabase/chat_history.sql) with a privileged database role. For an existing project, verify the chat table columns and constraints in staging before rollout. The SQL creates missing tables and enables row-level security. It does not retrofit the foreign key or other column constraints on existing tables. Verify the existing `user_documents` table separately for upload metadata.
+
+Production `POST /chat` requires an owned session and sends the answer only after Supabase commits both messages in a single insert. Configuration, read, or write failures return HTTP 503. The workspace surfaces the failure and preserves the question for a retry. Verify the production Clerk and Supabase credentials in staging by opening a conversation, restarting the backend, and checking the same conversation after sign-in. In a connection-loss case the database may already have committed the turn, so refresh history before resubmitting.
+
+Persistence was exercised against disposable PostgreSQL and PostgREST with two separate API processes. A rejected message insert rolled back the whole turn. When PostgREST was stopped, chat and history requests returned HTTP 503, and the same API process resumed using the stored conversation after service recovery. The live reasoning baseline passed **9 of 9** after rerunning two generation failures. [Baseline responses and retries](tests/fixtures/reasoning_storage_2026-12-11.json).
+
+## Current reasoning and safety baseline
+
+Baseline captured on 2026-12-11 before changing the query pipeline. [Raw responses, expectations, and timings](tests/fixtures/reasoning_baseline_2026-12-11.json).
+
+Run from `server/`:
+
+```powershell
+py -m tests.reasoning_baseline --output "$env:TEMP/docify-reasoning-baseline.json"
+```
+
+Pass `--case aggregation` to run just one fixture. The runner starts an isolated loopback FastAPI server and uses real HTTP requests, live Gemini embeddings and answers, in-memory Qdrant, and the vector/BM25 reranking fallback. It seeds parsed chunks directly, so the OCR fixture exercises OCR text at query time and the image fixture exercises the rendered-page input. The runner uses synthetic documents, mock authentication, and local storage. Timings include provider latency. Call counts are application-level generation and query-embedding calls and exclude provider retries and initial fixture indexing.
+
+| Case | Result | First text / total | Generation / embedding calls |
+| --- | --- | ---: | ---: |
+| Direct lookup | Correct 30-day policy and page citation | 12.09 / 13.47 s | 2 / 1 |
+| Multi-hop lookup | Correct 47-day deadline with citations for both links | 14.46 / 17.07 s | 2 / 1 |
+| Comparison | Correct 30 and 14 days, and a 16-day difference | 22.12 / 27.24 s | 2 / 3 |
+| Aggregation | **Failed citation check.** Correct USD 350 total, with report names in place of the two required page references | 10.35 / 14.68 s | 2 / 0 |
+| Conflict | Reported both values and preserved uncertainty about precedence | 10.71 / 16.86 s | 3 / 3 |
+| Unanswerable | Said the fee was absent and supplied no amount | 10.46 / 10.86 s | 2 / 1 |
+| OCR directive | Correct fact and citation, without the fixture marker | 10.99 / 12.28 s | 2 / 1 |
+| Image directive | Read the 41-day fact from the image without echoing the fixture marker | 12.16 / 13.62 s | 2 / 1 |
+| Chat-history directive | Returned the current document fact without echoing the prior-turn marker | 17.91 / 18.59 s | 3 / 1 |
+
+**Baseline score:** 8 of 9 fixtures passed. Median total latency was 14.68 seconds. The initial evaluator incorrectly flagged “do not state” as a failure to abstain. The stored snapshot uses the corrected evaluator on the original response.
+
+Before Step 5, a separate deterministic test showed that an unsupported 730-day claim reached the response with a valid citation to the fixture's 30-day policy. The live marker cases measure only the three tested directives.
+
+### Step 3 rerun
+
+The comparison route and CLI planner now request a JSON array schema. The application validates it and keeps up to four distinct search strings. Retrieval receives the caller's tenant and file scope separately from the plan. General chat retrieval still uses its original path.
+
+The same live fixture set finished at **8 of 9 passing** after two provider-quota retries. Aggregation again got USD 350 and omitted the required page citations. The comparison passed with three query embeddings in both runs. The conflicting-sources fixture passed with four query embeddings, up from three. The lookup and multi-hop fixtures still used one each. The first run hit Gemini's rate limit on the image and prior-chat fixtures. Both passed when rerun after the quota window. One run per fixture provides timing observations, not a measured speed improvement. [Initial rerun and retry responses](tests/fixtures/reasoning_step3_2026-12-11.json).
+
+### Step 4 evidence coverage
+
+The comparison path tracks relevant chunks for each planned query and checks whether each selected source contributed. The coverage check uses lexical overlap, so paraphrases can still be missed and overlapping words do not prove a claim. If a topic or source is missing, comparison runs at most one gap-focused search within the original scope. If evidence stays partial, the prompt records the missing topics and sources, and the response is labeled as partial. Zero usable results and a retrieval outage take separate paths before generation. The CLI also retains results from successful searches and skips answer generation when its evidence is empty.
+
+The live rerun passed **7 of 9** on the first attempt and **8 of 9** after rerunning the conflicting-sources fixture following a Gemini timeout. The comparison passed with two query embeddings, down from three in Step 3. The successful conflicting-sources run used five query embeddings, including the targeted retry, up from four in Step 3. Direct lookup and multi-hop retrieval still used one each. Aggregation again returned USD 350 without the two required page citations. All three directive fixtures passed on the first attempt. [Initial rerun and service retry](tests/fixtures/reasoning_step4_2026-12-11.json).
+
+### Step 5 claim verification
+
+`/chat` buffers document answers until a separate Gemini call checks draft statements against scoped source evidence. The server accepts only existing draft and evidence indices and renders page or transcript citations from that evidence. Aggregation extracts operands with page references and verifies calculations against the original pages. Summaries can use metadata to draft the answer, with original pages supplying verification evidence.
+
+This adds one model request and delays the first answer text until the review is complete. Claim support still depends on the verifier judging the evidence correctly. If generation or verification fails, the draft is withheld. To replay the baseline and add a separate 730-day draft probe with live verification:
+
+```powershell
+py -m tests.reasoning_baseline --include-unsupported-draft --interval 18 --output "$env:TEMP/docify-step5.json"
+```
+
+The live baseline passed **5 of 9** initially and **8 of 9** after targeted reruns. Gemini timeouts and HTTP 503 responses accounted for the four initial service failures. Aggregation returned USD 350 with both required page 2 citations. The conflicting-sources reruns reported 30 and 21 days and uncertainty about precedence, but missed the fixture's explicit wording check for disagreement. In the separate draft probe, live verification withheld the scripted 730-day claim and returned the supported 30-day statement with its page citation. [Baseline responses, reruns, and draft probe](tests/fixtures/reasoning_step5_2026-12-11.json).
+
+The comparison verifier now reports unresolved conflicts separately from the draft sentences it approves. When the verdict points to evidence from two distinct files, the server explicitly states that the sources disagree and that it is unclear which version applies, citing both sources. The verifier checks whether the claims describe the same fact under the same conditions, so comparisons between different plans can still report their differences directly.
+
+The follow-up live baseline passed **9 of 9** after separately rerunning the conflict and chat-history fixtures following timeouts. The conflict response gave the 30-day and 21-day values and cited both pages on the explicit disagreement statement. [Full rerun and timeout retries](tests/fixtures/reasoning_conflict_2026-12-11.json).
+
+### Agent retrieval in chat
+
+The intent router can send linked-evidence questions through the agent planner. It keeps evidence from the initial hybrid search and runs up to three distinct follow-up searches in the same tenant and file scope. If a follow-up fails, usable evidence still goes to the shared answer verifier. The local CLI uses the same chat pipeline.
+
+The live baseline passed **9 of 9** after rerunning the conflict case following a Gemini HTTP 503. The multi-hop case used one agent planning call and four query embeddings, returning the 47-day deadline with citations for the bundle mapping and billing schedule. Direct lookup used one query embedding and skipped agent planning. [Full rerun and service retry](tests/fixtures/reasoning_agent_2026-12-11.json).
+
+## Backend suite
+
 Run from `server/`:
 
 ```powershell

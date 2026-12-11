@@ -1,11 +1,12 @@
 """
 Query Intent Router — Phase B of Multi-Tier RAG.
 
-Classifies incoming user queries into one of four tiers:
+Classifies incoming user queries into retrieval and specialist routes:
   - chunk_retrieval:    Specific fact/detail lookup (existing hybrid RAG)
   - document_summary:   High-level summary or overview
   - aggregation:        Mathematical calculation, counting, totaling
   - comparison:         Compare or contrast multiple documents
+  - agent_retrieval:    Follow links between evidence for a multi-step question
 
 Uses rule-based keyword matching first (zero latency, no LLM call).
 Falls back to a lightweight LLM classification only for ambiguous queries.
@@ -27,6 +28,7 @@ QueryIntent = Literal[
     "document_summary",
     "aggregation",
     "comparison",
+    "agent_retrieval",
 ]
 
 
@@ -59,6 +61,8 @@ _IDENTIFIER_LOOKUP = re.compile(
     r"(?:the\s+)?(?:invoice|order|account|contract|reference|tracking|serial)\s+"
     r"(?:number|id)\b"
 )
+
+_LINKED_CITATIONS = re.compile(r"\bcite\b[^.!?\n]+\band\b[^.!?\n]+")
 
 
 async def classify_query(
@@ -94,6 +98,10 @@ async def classify_query(
         logger.info("classify.rule aggregation")
         return "aggregation"
 
+    if len(active_files) > 1 and _LINKED_CITATIONS.search(q):
+        logger.info("classify.rule agent_retrieval")
+        return "agent_retrieval"
+
     # ── Slow path: LLM fallback for ambiguous queries ────────────────
     prompt = (
         "Classify this user query about PDF documents into exactly one category:\n"
@@ -101,6 +109,8 @@ async def classify_query(
         "- document_summary: high-level overview, summary, or global description\n"
         "- aggregation: mathematical calculation, counting, totaling across the document\n"
         "- comparison: compare or contrast two or more documents\n\n"
+        "- agent_retrieval: answer requires finding a fact and following its link to another "
+        "piece of evidence. Use chunk_retrieval for direct lookups, even across documents.\n"
         f"Active documents: {', '.join(active_files) if active_files else 'none selected'}\n"
         f"Query: {question}\n\n"
         "Respond with ONLY the category label, nothing else."
@@ -109,7 +119,7 @@ async def classify_query(
     try:
         raw = await asyncio.wait_for(generate_answer_async(prompt), timeout=CLASSIFIER_TIMEOUT_SECONDS)
         result = (raw or "").strip().lower()
-        valid = {"chunk_retrieval", "document_summary", "aggregation", "comparison"}
+        valid = {"chunk_retrieval", "document_summary", "aggregation", "comparison", "agent_retrieval"}
         intent = result if result in valid else "chunk_retrieval"
         logger.info("classify.llm raw=%r intent=%s", (raw or "")[:80], intent)
         return intent

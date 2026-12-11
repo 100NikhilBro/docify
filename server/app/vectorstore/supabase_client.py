@@ -3,13 +3,23 @@ import httpx
 import uuid
 import threading
 from typing import Dict, List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+from app.logging_utils import get_logger
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
-# Global flag to dynamically switch to local database fallback if Supabase fails
-_force_local_db = False
+logger = get_logger("docify.supabase")
+CHAT_STORAGE_UNAVAILABLE = "Chat history storage is temporarily unavailable. Please try again."
+
+
+class ChatStorageUnavailable(RuntimeError):
+    """A chat read or write could not be completed durably."""
+
+
+def requires_durable_chat() -> bool:
+    return os.getenv("NODE_ENV", "").strip().lower() == "production"
 
 # Local in-memory mock database for fallback
 _local_db_lock = threading.Lock()
@@ -18,15 +28,48 @@ _local_sessions: List[dict] = []
 _local_messages: List[dict] = []
 
 def is_supabase_configured() -> bool:
-    return bool(SUPABASE_URL and SUPABASE_KEY) and not _force_local_db
+    return bool(SUPABASE_URL and SUPABASE_URL.strip() and SUPABASE_KEY and SUPABASE_KEY.strip())
 
-async def _get_client_headers() -> dict:
-    return {
-        "apikey": SUPABASE_KEY or "",
-        "Authorization": f"Bearer {SUPABASE_KEY or ''}",
-        "Content-Type": "application/json",
-        "Prefer": "return=representation"
-    }
+def _get_client_headers() -> dict:
+    key = (SUPABASE_KEY or "").strip()
+    headers = {"apikey": key, "Prefer": "return=representation"}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def _use_remote_chat() -> bool:
+    if is_supabase_configured():
+        return True
+    if requires_durable_chat() or SUPABASE_URL or SUPABASE_KEY:
+        logger.error("chat.storage_missing_configuration")
+        raise ChatStorageUnavailable(CHAT_STORAGE_UNAVAILABLE)
+    return False
+
+
+async def _chat_rows(method, table, *, params=None, payload=None):
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.request(
+                method, f"{SUPABASE_URL.strip().rstrip('/')}/rest/v1/{table}",
+                headers=_get_client_headers(), params=params, json=payload,
+            )
+            response.raise_for_status()
+            rows = response.json()
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("Expected a list of database rows")
+            return rows
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+        logger.error("chat.storage_failed method=%s table=%s error=%s",
+                     method, table, type(error).__name__)
+        raise ChatStorageUnavailable(CHAT_STORAGE_UNAVAILABLE) from error
+
+
+def _expect_inserted_rows(rows, expected_count):
+    if len(rows) != expected_count:
+        logger.error("chat.storage_unconfirmed expected_rows=%s actual_rows=%s", expected_count, len(rows))
+        raise ChatStorageUnavailable(CHAT_STORAGE_UNAVAILABLE)
+
 
 # Local DB Helper Functions
 def _insert_document_local(user_id: str, filename: str, parsed_path: str, pdf_hash: str) -> dict:
@@ -86,25 +129,15 @@ def _list_chat_messages_local(session_id: str, user_id: str) -> List[dict]:
 
 
 # Public Database Access API
-def _handle_supabase_error(e: Exception, operation: str):
-    global _force_local_db
-    err_str = str(e)
-    print(f"Supabase error during {operation}: {e}")
-    if "42501" in err_str or "401" in err_str or "403" in err_str or "row-level security" in err_str.lower():
-        print("\n" + "="*80)
-        print("💡 CONFIGURATION WARNING:")
-        print("This is a Row Level Security (RLS) violation or unauthorized error.")
-        print("Ensure that your backend server/.env uses the Supabase SECRET key (sb_secret_...)")
-        print("for the SUPABASE_KEY environment variable, NOT the public Publishable key.")
-        print("="*80 + "\n")
-    print("Switching database mode to local fallback...")
-    _force_local_db = True
+def _log_document_storage_error(error: Exception, operation: str):
+    logger.warning("document.storage_failed operation=%s error=%s", operation, type(error).__name__)
+
 
 async def insert_document(user_id: str, filename: str, parsed_path: str, pdf_hash: str) -> Optional[dict]:
     if not is_supabase_configured():
         return _insert_document_local(user_id, filename, parsed_path, pdf_hash)
     try:
-        headers = await _get_client_headers()
+        headers = _get_client_headers()
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 f"{SUPABASE_URL}/rest/v1/user_documents",
@@ -120,19 +153,14 @@ async def insert_document(user_id: str, filename: str, parsed_path: str, pdf_has
             data = resp.json()
             return data[0] if isinstance(data, list) and data else data
     except Exception as e:
-        _handle_supabase_error(e, "inserting document")
+        _log_document_storage_error(e, "inserting document")
         return _insert_document_local(user_id, filename, parsed_path, pdf_hash)
 
 def insert_document_sync(user_id: str, filename: str, parsed_path: str, pdf_hash: str) -> Optional[dict]:
     if not is_supabase_configured():
         return _insert_document_local(user_id, filename, parsed_path, pdf_hash)
     try:
-        headers = {
-            "apikey": SUPABASE_KEY or "",
-            "Authorization": f"Bearer {SUPABASE_KEY or ''}",
-            "Content-Type": "application/json",
-            "Prefer": "return=representation"
-        }
+        headers = _get_client_headers()
         with httpx.Client() as client:
             resp = client.post(
                 f"{SUPABASE_URL}/rest/v1/user_documents",
@@ -148,17 +176,14 @@ def insert_document_sync(user_id: str, filename: str, parsed_path: str, pdf_hash
             data = resp.json()
             return data[0] if isinstance(data, list) and data else data
     except Exception as e:
-        _handle_supabase_error(e, "inserting document (sync)")
+        _log_document_storage_error(e, "inserting document (sync)")
         return _insert_document_local(user_id, filename, parsed_path, pdf_hash)
 
 async def list_documents(user_id: str) -> List[dict]:
     if not is_supabase_configured():
         return _list_documents_local(user_id)
     try:
-        headers = {
-            "apikey": SUPABASE_KEY or "",
-            "Authorization": f"Bearer {SUPABASE_KEY or ''}"
-        }
+        headers = _get_client_headers()
         async with httpx.AsyncClient() as client:
             resp = await client.get(
                 f"{SUPABASE_URL}/rest/v1/user_documents?user_id=eq.{user_id}&select=*",
@@ -167,91 +192,71 @@ async def list_documents(user_id: str) -> List[dict]:
             resp.raise_for_status()
             return resp.json()
     except Exception as e:
-        _handle_supabase_error(e, "listing documents")
+        _log_document_storage_error(e, "listing documents")
         return _list_documents_local(user_id)
 
-async def create_chat_session(user_id: str, title: str, filename: Optional[str] = None) -> Optional[dict]:
-    if not is_supabase_configured():
+async def create_chat_session(user_id: str, title: str, filename: Optional[str] = None) -> dict:
+    if not _use_remote_chat():
         return _create_chat_session_local(user_id, title, filename)
-    try:
-        headers = await _get_client_headers()
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                f"{SUPABASE_URL}/rest/v1/chat_sessions",
-                headers=headers,
-                json={
-                    "user_id": user_id,
-                    "title": title,
-                    "filename": filename
-                }
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data[0] if isinstance(data, list) and data else data
-    except Exception as e:
-        _handle_supabase_error(e, "creating chat session")
-        return _create_chat_session_local(user_id, title, filename)
+    rows = await _chat_rows("POST", "chat_sessions", payload={
+        "user_id": user_id, "title": title, "filename": filename,
+    })
+    _expect_inserted_rows(rows, 1)
+    return rows[0]
+
 
 async def list_chat_sessions(user_id: str) -> List[dict]:
-    if not is_supabase_configured():
+    if not _use_remote_chat():
         return _list_chat_sessions_local(user_id)
-    try:
-        headers = {
-            "apikey": SUPABASE_KEY or "",
-            "Authorization": f"Bearer {SUPABASE_KEY or ''}"
-        }
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(
-                f"{SUPABASE_URL}/rest/v1/chat_sessions?user_id=eq.{user_id}&select=*&order=created_at.desc",
-                headers=headers
-            )
-            resp.raise_for_status()
-            return resp.json()
-    except Exception as e:
-        _handle_supabase_error(e, "listing sessions")
-        return _list_chat_sessions_local(user_id)
+    return await _chat_rows("GET", "chat_sessions", params={
+        "user_id": f"eq.{user_id}", "select": "*", "order": "created_at.desc",
+    })
 
-async def insert_chat_message(session_id: str, user_id: str, role: str, content: str) -> Optional[dict]:
-    if not is_supabase_configured():
+
+async def chat_session_belongs_to(session_id: str, user_id: str) -> bool:
+    if not _use_remote_chat():
+        with _local_db_lock:
+            return any(s["id"] == session_id and s["user_id"] == user_id for s in _local_sessions)
+
+    rows = await _chat_rows("GET", "chat_sessions", params={
+        "id": f"eq.{session_id}", "user_id": f"eq.{user_id}", "select": "id,user_id", "limit": "1",
+    })
+    return any(row.get("id") == session_id and row.get("user_id") == user_id for row in rows)
+
+
+async def insert_chat_message(session_id: str, user_id: str, role: str, content: str) -> dict:
+    if not _use_remote_chat():
         return _insert_chat_message_local(session_id, user_id, role, content)
-    try:
-        headers = await _get_client_headers()
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                f"{SUPABASE_URL}/rest/v1/chat_messages",
-                headers=headers,
-                json={
-                    "session_id": session_id,
-                    "user_id": user_id,
-                    "role": role,
-                    "content": content
-                }
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data[0] if isinstance(data, list) and data else data
-    except Exception as e:
-        _handle_supabase_error(e, "inserting message")
-        return _insert_chat_message_local(session_id, user_id, role, content)
+    rows = await _chat_rows("POST", "chat_messages", payload={
+        "session_id": session_id, "user_id": user_id, "role": role, "content": content,
+    })
+    _expect_inserted_rows(rows, 1)
+    return rows[0]
+
+
+async def insert_chat_turn(session_id: str, user_id: str, question: str, answer: str) -> None:
+    """Write both messages in a single PostgREST transaction before acknowledging the turn."""
+    if not _use_remote_chat():
+        raise ChatStorageUnavailable(CHAT_STORAGE_UNAVAILABLE)
+    now = datetime.now(timezone.utc)
+    pair = [
+        {
+            "session_id": session_id, "user_id": user_id, "role": role, "content": content,
+            "created_at": (now + timedelta(microseconds=index)).isoformat(),
+        }
+        for index, (role, content) in enumerate((("user", question), ("assistant", answer)))
+    ]
+    rows = await _chat_rows("POST", "chat_messages", payload=pair)
+    _expect_inserted_rows(rows, 2)
+
 
 async def list_chat_messages(session_id: str, user_id: str) -> List[dict]:
-    if not is_supabase_configured():
+    if not _use_remote_chat():
         return _list_chat_messages_local(session_id, user_id)
-    try:
-        headers = {
-            "apikey": SUPABASE_KEY or "",
-            "Authorization": f"Bearer {SUPABASE_KEY or ''}"
-        }
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(
-                f"{SUPABASE_URL}/rest/v1/chat_messages?session_id=eq.{session_id}&user_id=eq.{user_id}&select=*&order=created_at.asc",
-                headers=headers
-            )
-            resp.raise_for_status()
-            return resp.json()
-    except Exception as e:
-        _handle_supabase_error(e, "listing messages")
-        return _list_chat_messages_local(session_id, user_id)
+    return await _chat_rows("GET", "chat_messages", params={
+        "session_id": f"eq.{session_id}", "user_id": f"eq.{user_id}",
+        "select": "*", "order": "created_at.asc",
+    })
 
 
 def _delete_document_local(user_id: str, filename: str) -> None:
@@ -286,10 +291,7 @@ async def delete_document(user_id: str, filename: str) -> bool:
         _delete_document_local(user_id, filename)
         return True
     try:
-        headers = {
-            "apikey": SUPABASE_KEY or "",
-            "Authorization": f"Bearer {SUPABASE_KEY or ''}"
-        }
+        headers = _get_client_headers()
         async with httpx.AsyncClient() as client:
             resp = await client.delete(
                 f"{SUPABASE_URL}/rest/v1/user_documents?user_id=eq.{user_id}&filename=eq.{filename}",
@@ -298,20 +300,17 @@ async def delete_document(user_id: str, filename: str) -> bool:
             resp.raise_for_status()
             return True
     except Exception as e:
-        _handle_supabase_error(e, "deleting document")
+        _log_document_storage_error(e, "deleting document")
         _delete_document_local(user_id, filename)
         return False
 
 
 async def delete_chat_sessions_by_file(user_id: str, filename: str) -> bool:
-    if not is_supabase_configured():
+    if not _use_remote_chat():
         _delete_chat_sessions_by_file_local(user_id, filename)
         return True
     try:
-        headers = {
-            "apikey": SUPABASE_KEY or "",
-            "Authorization": f"Bearer {SUPABASE_KEY or ''}"
-        }
+        headers = _get_client_headers()
         async with httpx.AsyncClient() as client:
             # 1. Retrieve IDs of sessions to delete
             resp = await client.get(
@@ -326,7 +325,8 @@ async def delete_chat_sessions_by_file(user_id: str, filename: str) -> bool:
                 # 2. Delete messages first
                 ids_str = ",".join(session_ids)
                 messages_response = await client.delete(
-                    f"{SUPABASE_URL}/rest/v1/chat_messages?session_id=in.({ids_str})",
+                    f"{SUPABASE_URL}/rest/v1/chat_messages",
+                    params={"session_id": f"in.({ids_str})", "user_id": f"eq.{user_id}"},
                     headers=headers
                 )
                 messages_response.raise_for_status()
@@ -338,7 +338,6 @@ async def delete_chat_sessions_by_file(user_id: str, filename: str) -> bool:
                 sessions_response.raise_for_status()
             return True
     except Exception as e:
-        _handle_supabase_error(e, "deleting chat sessions by file")
-        _delete_chat_sessions_by_file_local(user_id, filename)
-        return False
+        logger.error("chat.storage_failed operation=delete_by_file error=%s", type(e).__name__)
+        raise ChatStorageUnavailable(CHAT_STORAGE_UNAVAILABLE) from e
 

@@ -58,22 +58,18 @@ Specialized Handler OR Hybrid Retrieval
                     Streamed Response
 ```
 
-Specialized handlers support document summaries, aggregation, and comparisons. General questions use the hybrid retrieval pipeline.
+Specialized handlers support document summaries, aggregation, and comparisons. Direct questions use hybrid retrieval. When an answer requires linking evidence, agent retrieval uses an initial scoped search and up to three distinct follow-up searches. Both retrieval paths use the same claim verification and citation handling.
 
 ### Chat guardrails
 
 - `/chat` rejects blank questions, questions over 8,000 characters, and lists over 50 selected files. Explicit selections must exist in the authenticated user's source directory.
-- Shared Gemini calls enable medium-and-above filtering for harassment, hate speech, sexually explicit content, and dangerous content. Chat shows a safety notice if Gemini blocks the prompt or stops generation. Text already streamed before a late block remains visible.
+- Shared Gemini calls enable medium-and-above filtering for harassment, hate speech, sexually explicit content, and dangerous content. Chat shows a safety notice if Gemini blocks the prompt or stops generation. Draft answer text is held until verification is complete.
 - With `GROQ_API_KEY` configured, eligible text requests can fall back to Groq after a temporary Gemini failure. Groq receives the shared untrusted-content instructions and applies its own provider safety policies. A safety block, an already-started stream, and metadata requests remain on the original provider path.
-- The backend checks bracketed citations against the source and page or timestamp available to the answering path. Unsupported citations are replaced in the stream. This checks references, while the model still determines whether the evidence supports each claim.
+- A verification call checks draft claims against scoped evidence. The server constructs citations from the reviewed pages or timestamps.
 
-### Experimental CLI (not production)
+### Local CLI
 
-`server/main.py` → `ask_agentic_question` (planner + multi-query evidence gather).
-
-- Marked **experimental** in module docstrings.
-- **Not** wired to HTTP `/chat`.
-- There is **no** reflection loop module; older docs that claimed one were incorrect.
+Run `py main.py` from `server/` for a local terminal chat. It uses the same routing, retrieval, and verified answer pipeline as `POST /chat`, with the local default tenant.
 
 Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.process_pdfs_to_md`.
 
@@ -105,7 +101,7 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 | Vector Database | Qdrant |
 | Lexical Retrieval | BM25Okapi |
 | Reranking | Jina Reranker v2 Multilingual |
-| Optional Chat Persistence | Supabase REST |
+| Production Chat Persistence | Supabase REST |
 
 ---
 
@@ -167,7 +163,7 @@ CLERK_SECRET_KEY=
 NEXT_PUBLIC_BASE_API_URL=http://localhost:8000
 ```
 
-Add the appropriate credentials for your environment. Mock authentication is for development/testing only and is blocked in production.
+Add the appropriate credentials for your environment. Mock authentication requires `NODE_ENV=development` (or `test`) and `ALLOW_MOCK_AUTH=true`. Production rejects mock tokens even if the flag is enabled.
 
 ### 4. Run the Backend
 

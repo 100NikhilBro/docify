@@ -1,6 +1,6 @@
 """Context builders and a legacy synchronous ask helper.
 
-`build_context` is used by production streaming QA and experimental CLI paths.
+`build_context` is shared by query planning and answer generation.
 `ask_question` is retained for offline/legacy callers; HTTP `/chat` uses
 `stream_ask.stream_question` instead.
 """

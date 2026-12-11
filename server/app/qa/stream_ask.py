@@ -15,17 +15,24 @@ from app.llm.gemini import (
     GeminiSafetyBlocked,
     stream_answer_async
 )
-from app.qa.citations import chunk_references, validate_citation_stream
+from app.qa.claim_verification import verify_claim_stream
 
 from app.qa.ask import build_context
 
 from app.agent.router import classify_query
+from app.agent.agentic_qa import retrieve_agent_evidence
 from app.agent.handlers import (
     handle_document_summary,
     handle_aggregation,
     handle_comparison,
 )
 from app.logging_utils import get_logger, log_exception
+from app.vectorstore.supabase_client import (
+    CHAT_STORAGE_UNAVAILABLE,
+    ChatStorageUnavailable,
+    insert_chat_turn,
+    requires_durable_chat,
+)
 
 logger = get_logger("docify.chat")
 
@@ -92,11 +99,15 @@ async def stream_question(
 
         else:
             t = time.perf_counter()
-            chunks = await retrieve_per_file_async(
-                rewritten_question,
-                user_id=user_id,
-                selected_files=selected_files
-            )
+            if intent == "agent_retrieval":
+                chunks = await retrieve_agent_evidence(
+                    rewritten_question, user_id=user_id, selected_files=selected_files,
+                    search=retrieve_per_file_async,
+                )
+            else:
+                chunks = await retrieve_per_file_async(
+                    rewritten_question, user_id=user_id, selected_files=selected_files,
+                )
             logger.info(
                 "chat.retrieve chunks=%s in %.2fs",
                 len(chunks),
@@ -118,6 +129,11 @@ async def stream_question(
             len(final_answer),
         )
 
+    except ChatStorageUnavailable:
+        if requires_durable_chat():
+            raise
+        yield CHAT_STORAGE_UNAVAILABLE
+        return
     except GeminiSafetyBlocked:
         logger.info("chat.safety_blocked")
         notice = "This request or response was stopped by the content safety filter."
@@ -134,6 +150,11 @@ async def stream_question(
         final_answer = error_msg
         yield error_msg
 
+    if requires_durable_chat():
+        if session_id:
+            await insert_chat_turn(session_id, user_id, question, final_answer)
+        return
+
     try:
         await add_message_async(
             "user",
@@ -147,8 +168,8 @@ async def stream_question(
             user_id=user_id,
             session_id=session_id
         )
-    except Exception as e:
-        log_exception(logger, "chat.persist", e)
+    except ChatStorageUnavailable:
+        yield "\n\nChat history could not be saved. Please try again."
 
 
 async def _stream_rag_answer(question, rewritten_question, chunks):
@@ -176,7 +197,7 @@ Answer in clean markdown format. Use:
 - code blocks for any code/technical content
 
 Only answer from the provided context. If uncertain, say so.
-Exception: If the user asks to solve, answer, or complete questions/tasks/assignments that are listed or found within the document (e.g., a test paper or problem set) and the document itself does not contain the answers/solutions, you should use your own knowledge to solve and answer them, while clearly noting that you are solving/answering the questions from the document using external knowledge.
+Keep each factual statement together with any qualifications it needs.
 
 QUESTION:
 {question}
@@ -200,7 +221,7 @@ If you quote or reference a YouTube video, include the exact timestamp in the fo
         prompt,
         image_paths=image_paths + page_renders
     )
-    async for token in validate_citation_stream(tokens, chunk_references(chunks)):
+    async for token in verify_claim_stream(tokens, question, chunks):
         token_count += 1
         yield token
     logger.info(

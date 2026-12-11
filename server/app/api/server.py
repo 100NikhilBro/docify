@@ -1,25 +1,19 @@
 import os
-from dotenv import load_dotenv
 import time
 from typing import Annotated, Optional, List
 from pathlib import Path
+from uuid import UUID
 
 # Load server/.env before any app modules that construct Gemini clients.
-_SERVER_ROOT = Path(__file__).resolve().parents[2]
-_ENV_FILE = _SERVER_ROOT / ".env"
-load_dotenv(_ENV_FILE, override=False)
-if not (os.getenv("GEMINI_API_KEY") or "").strip():
-    load_dotenv(_ENV_FILE, override=True)
-
 from app.config_env import load_app_env
 
 load_app_env()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import httpx
 from fastapi import FastAPI, UploadFile, BackgroundTasks, Depends, HTTPException
-from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, PlainTextResponse
 
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StringConstraints
@@ -27,9 +21,13 @@ from pydantic import BaseModel, Field, StringConstraints
 from app.qa.stream_ask import stream_question
 from app.api.auth import get_current_user
 from app.vectorstore.supabase_client import (
+    CHAT_STORAGE_UNAVAILABLE,
+    ChatStorageUnavailable,
+    chat_session_belongs_to,
     create_chat_session,
     list_chat_sessions,
-    list_chat_messages
+    list_chat_messages,
+    requires_durable_chat,
 )
 
 from app.api.upload import (
@@ -52,6 +50,12 @@ class YouTubeRequest(BaseModel):
 START_TIME = time.time()
 
 app = FastAPI(title="Docify API", version="1.0.0")
+
+
+@app.exception_handler(ChatStorageUnavailable)
+async def chat_storage_unavailable(_request, _error):
+    return JSONResponse(status_code=503, content={"detail": CHAT_STORAGE_UNAVAILABLE})
+
 
 # Configure CORS origins via the ALLOWED_ORIGINS environment variable.
 # Example: ALLOWED_ORIGINS="https://your-site.vercel.app,https://www.your-site.com"
@@ -89,13 +93,20 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
-    session_id: Optional[str] = None
+    session_id: Optional[UUID] = None
     selected_files: Optional[List[str]] = Field(default=None, max_length=50)
 
 
 @app.post("/chat")
 async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
     from app.logging_utils import get_logger
+
+    session_id = str(request.session_id) if request.session_id is not None else None
+    durable = requires_durable_chat()
+    if durable and session_id is None:
+        raise HTTPException(status_code=422, detail="A chat session is required to save this conversation.")
+    if session_id is not None:
+        await require_owned_session(session_id, user_id)
 
     selected_files = list(dict.fromkeys(request.selected_files or []))
     sources_dir = Path(BASE_DIR, "data", "cleaned_pdfs").resolve()
@@ -123,10 +134,14 @@ async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
         async for token in stream_question(
             request.question,
             user_id=user_id,
-            session_id=request.session_id,
+            session_id=session_id,
             selected_files=selected_files or None
         ):
             yield token
+
+    if durable:
+        # A response becomes successful only after the whole turn is committed.
+        return PlainTextResponse("".join([token async for token in event_generator()]))
 
     return StreamingResponse(
         event_generator(),
@@ -157,10 +172,20 @@ async def delete_file(filename: str, user_id: str = Depends(get_current_user)):
     return await delete_uploaded_file(filename, user_id)
 
 
+async def require_owned_session(session_id: str, user_id: str) -> None:
+    try:
+        owned = await chat_session_belongs_to(session_id, user_id)
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="Could not verify chat session. Please retry.") from error
+    if not owned:
+        raise HTTPException(status_code=404, detail="Chat session not found.")
+
+
 @app.get("/chat/sessions/{session_id}/messages")
-async def get_session_messages(session_id: str, user_id: str = Depends(get_current_user)):
+async def get_session_messages(session_id: UUID, user_id: str = Depends(get_current_user)):
     """List all chat messages for a specific session."""
-    return await list_chat_messages(session_id, user_id)
+    await require_owned_session(str(session_id), user_id)
+    return await list_chat_messages(str(session_id), user_id)
 
 
 @app.post("/upload")
