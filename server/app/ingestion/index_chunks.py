@@ -116,13 +116,20 @@ def index_single_file(json_path: str, user_id: str = "default_tenant", *, reload
         batch = texts[i:i + BATCH_SIZE]
         batch_num = i // BATCH_SIZE + 1
         print(f"  Embedding batch {batch_num}/{total_batches} ({len(batch)} texts)")
-        batch_embeddings = get_embeddings_batch(batch, title=title)
+        try:
+            batch_embeddings = get_embeddings_batch(batch, title=title)
+        except Exception as exc:
+            raise RuntimeError("Gemini could not generate document embeddings.") from exc
         embeddings.extend(batch_embeddings)
 
     if embeddings:
         vector_size = len(embeddings[0])
-        create_collection(vector_size)
-        store_chunks(chunks, embeddings, user_id=user_id)
+        print(f"  Generated {len(embeddings)} embeddings. Writing vectors to Qdrant.")
+        try:
+            create_collection(vector_size)
+            store_chunks(chunks, embeddings, user_id=user_id)
+        except Exception as exc:
+            raise RuntimeError("Qdrant could not store the document vectors.") from exc
 
     print(f"Indexed {len(chunks)} chunks")
 
