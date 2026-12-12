@@ -16,11 +16,11 @@ import httpx
 from fastapi import FastAPI, UploadFile, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, PlainTextResponse
 
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.qa.stream_ask import stream_question
 from app.api.auth import get_current_user
+from app.api.cors import configure_cors
 from app.vectorstore.supabase_client import (
     CHAT_STORAGE_UNAVAILABLE,
     ChatStorageUnavailable,
@@ -68,38 +68,7 @@ async def chat_storage_unavailable(_request, _error):
     return JSONResponse(status_code=503, content={"detail": CHAT_STORAGE_UNAVAILABLE})
 
 
-# Configure CORS origins via the ALLOWED_ORIGINS environment variable.
-# Example: ALLOWED_ORIGINS="https://your-site.vercel.app,https://www.your-site.com"
-node_env = os.getenv("NODE_ENV", "development").lower()
-is_prod = node_env == "production"
-
-default_origins = "https://pdf-rag-nu-one.vercel.app" if is_prod else "http://localhost:3000"
-raw_origins = os.getenv("ALLOWED_ORIGINS", default_origins)
-
-if raw_origins.strip() == "*":
-    origins = ["*"]
-else:
-    origins = []
-    for o in raw_origins.split(","):
-        o = o.strip()
-        if o:
-            # Strip trailing slash if present (except for file schemas or empty strings)
-            if o.endswith("/") and not o.startswith("file:"):
-                o = o.rstrip("/")
-            origins.append(o)
-
-# When using wildcard origins, browsers disallow credentials. Disable credentials
-# automatically in that case to avoid CORS errors.
-allow_credentials = False if origins == ["*"] else True
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=allow_credentials,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+configure_cors(app, os.environ)
 
 
 class ChatRequest(BaseModel):
