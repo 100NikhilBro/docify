@@ -9,9 +9,12 @@ Docify is a retrieval-augmented generation (RAG) workspace for asking questions 
 - [Docify web app](https://docify-staging-frontend.onrender.com/)
 - [FastAPI documentation](https://docify-staging-api.onrender.com/docs)
 - [Backend health check](https://docify-staging-api.onrender.com/health)
-- [Watch the demo](https://github.com/user-attachments/assets/14538c07-4069-43e7-a001-933b721cddb5)
 
-Both Render services use the Free plan. The first request after inactivity can take longer while the service starts.
+Both Render services use the Free plan. UptimeRobot monitors the staging backend’s health endpoint.
+
+## Demo video
+
+https://github.com/user-attachments/assets/14538c07-4069-43e7-a001-933b721cddb5
 
 ---
 
@@ -89,7 +92,7 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 - **Source Citations** — Provides page or timestamp citations where supported.
 - **Authentication & Isolation** — Uses Clerk JWT authentication and user-scoped retrieval and file access.
 - **Saved conversations** — Rename chats in the workspace. Supabase stores chat history in production, and private Storage keeps completed source files and parsed artifacts available across backend restarts.
-- **Notes board** — Select a passage in an answer and choose **Save to notes**, or open **Notes** to write and sketch. Notes and sketches persist in the current browser and are scoped to the signed-in account. They do not sync across devices.
+- **Notes canvas** — Open **Notes** to arrange text, boxes, and arrows with a small color palette. Choose **Save to notes** on an answer to capture it as editable canvas text. The canvas saves in the current browser for the signed-in account. Existing notes and sketches remain visible after the update.
 - **Responsive light UI** — The cream-and-purple theme is shared across the landing page, chat, Sources drawer, citation viewer, and Notes board.
 
 ---
