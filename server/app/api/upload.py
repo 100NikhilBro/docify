@@ -1597,33 +1597,71 @@ async def _delete_document_resources(filename: str, user_id: str) -> JSONRespons
 
 
 def extract_youtube_info(url: str) -> Optional[Dict[str, str]]:
-    """Extract YouTube video or playlist ID."""
+    """Accept known YouTube share URLs and extract a safe identifier."""
+    from urllib.parse import parse_qs, urlsplit
+
+    try:
+        parts = urlsplit(url if "://" in url else f"https://{url}")
+    except ValueError:
+        return None
+
+    if parts.scheme not in ("http", "https"):
+        return None
+    host = parts.netloc.lower()
+    query = parse_qs(parts.query)
+    path = parts.path.strip("/").split("/")
     video_id = None
-    patterns = [
-        r'(?:https?://)?(?:www\.)?youtube\.com/watch\?v=([^&\s]+)',
-        r'(?:https?://)?(?:www\.)?youtu\.be/([^?\s]+)',
-        r'(?:https?://)?(?:www\.)?youtube\.com/embed/([^?\s]+)',
-        r'(?:https?://)?(?:www\.)?youtube\.com/v/([^?\s]+)',
-        r'(?:https?://)?(?:www\.)?youtube\.com/shorts/([^?\s]+)',
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, url)
-        if match:
-            video_id = match.group(1)
-            break
-            
-    playlist_id = None
-    playlist_match = re.search(r'[?&]list=([^&\s]+)', url)
-    if playlist_match:
-        playlist_id = playlist_match.group(1)
-        
-    if video_id:
-        # If there's a video ID, we treat it as a video (ignore playlist)
+    if host == "youtu.be" and len(path) == 1:
+        video_id = path[0]
+    elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
+        if path == ["watch"]:
+            video_id = query.get("v", [None])[0]
+        elif len(path) == 2 and path[0] in {"embed", "v", "shorts", "live"}:
+            video_id = path[1]
+        if not video_id and path in (["playlist"], ["watch"]):
+            playlist_id = query.get("list", [""])[0]
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,150}", playlist_id):
+                return {"type": "playlist", "id": playlist_id}
+
+    if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         return {"type": "video", "id": video_id}
-    elif playlist_id:
-        return {"type": "playlist", "id": playlist_id}
-        
     return None
+
+
+YOUTUBE_ACCESS_ERROR = (
+    "YouTube blocked automatic access from this server. "
+    "Paste the video's transcript below to index it."
+)
+
+
+def _youtube_access_blocked(error: Exception) -> bool:
+    message = str(error).lower().replace("’", "'")
+    return "confirm you're not a bot" in message or "429" in message or "too many requests" in message
+
+
+def process_pasted_youtube_transcript(url: str, item_id: str, transcript: str, job_id: str, user_id: str) -> None:
+    job = _get_job(job_id)
+    if not job:
+        return
+    try:
+        job.status = JobStatus.PROCESSING
+        _update_job(job)
+        # YouTube's copied transcript includes standalone timestamps. Keep them
+        # in the citation format used for downloaded captions.
+        transcript = transcript.replace("\r\n", "\n")
+        transcript = re.sub(r"^(\d{1,2}:[0-5]\d(?::[0-5]\d)?)[ \t]*$", r"[\1]", transcript, flags=re.MULTILINE)
+        filename = f"YouTube - Transcript ({item_id}).txt"
+        content = f"YouTube Video: {item_id}\nURL: {url}\nID: {item_id}\n\n{transcript}".encode("utf-8")
+        _save_source(filename, content, user_id, job_id)
+        job.filename = filename
+        _update_job(job)
+        process_pdf_pipeline(filename, job_id, user_id, pdf_hash=compute_bytes_hash(content))
+    except Exception as error:
+        job.status = JobStatus.FAILED
+        job.error = "Could not save the transcript. Please try again."
+        job.completed_at = datetime.utcnow()
+        _update_job(job)
+        print(f"[{job_id}] Pasted transcript ingestion failed: {type(error).__name__}")
 
 
 def parse_vtt(vtt_path: str) -> str:
@@ -1737,7 +1775,6 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                         'quiet': True,
                         'no_warnings': True,
                         'noplaylist': not is_playlist,
-                        'nocheckcertificate': True,
                         'extractor_args': {
                             'youtube': {
                                 'player_client': ['android', 'web']
@@ -1748,7 +1785,7 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                         ydl_opts['playlistend'] = 5  # limit to first 5 videos
 
                     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        info = ydl.extract_info(url, download=False)
+                        info = ydl.extract_info(url, download=True)
                         if 'entries' in info:
                             video_title = info.get('title', f"Playlist_{item_id}")
                         else:
@@ -1756,7 +1793,6 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                         safe_title = "".join(
                             c for c in video_title if c.isalnum() or c in " -_"
                         ).strip()
-                        ydl.download([url])
 
                     # Locate downloaded subtitle file(s)
                     vtt_files = glob.glob(os.path.join(temp_dir, "*.vtt"))
@@ -1776,7 +1812,7 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                 except Exception as subtitle_error:
                     # Keep playlist behaviour unchanged; audio fallback currently handles
                     # one video only (its yt-dlp options use noplaylist=True).
-                    if is_playlist:
+                    if is_playlist or _youtube_access_blocked(subtitle_error):
                         raise
 
                     print(
@@ -1800,7 +1836,6 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                     'quiet': True,
                     'no_warnings': True,
                     'noplaylist': True,
-                    'nocheckcertificate': True,
                     'extractor_args': {
                         'youtube': {
                             'player_client': ['android', 'web']
@@ -1808,12 +1843,12 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                     },
                 }
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
+                    info = ydl.extract_info(url, download=True)
                     video_title = info.get('title', item_id)
                     safe_title = "".join(
                         c for c in video_title if c.isalnum() or c in " -_"
                     ).strip()
-                    ydl.download([url])
+                    transcribe_duration = min(info.get('duration') or 1800, 1800)
 
                 audio_files = glob.glob(os.path.join(temp_dir, "*.mp3"))
                 if not audio_files:
@@ -1883,7 +1918,9 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
 
     except Exception as e:
         job.status = JobStatus.FAILED
-        job.error = str(e)
+        job.error = YOUTUBE_ACCESS_ERROR if _youtube_access_blocked(e) else (
+            "Could not import this video automatically. Paste its transcript to index it."
+        )
         job.completed_at = datetime.utcnow()
         _update_job(job)
         print(f"[{job_id}] YouTube pipeline failed: {e}")
@@ -1892,97 +1929,40 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
 async def upload_youtube_url(
     url: str,
     background_tasks: BackgroundTasks,
-    user_id: str = "default_tenant"
+    user_id: str = "default_tenant",
+    *,
+    transcript: Optional[str] = None,
 ) -> JSONResponse:
-    """Validate YouTube URL, register a background job, and queue processing."""
+    """Queue automatic retrieval or a user-supplied transcript."""
     info = extract_youtube_info(url)
     if not info:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid YouTube URL format"
-        )
+        raise HTTPException(status_code=400, detail="Enter a valid YouTube video or playlist URL.")
 
     is_playlist = info["type"] == "playlist"
     item_id = info["id"]
+    if transcript is not None and is_playlist:
+        raise HTTPException(status_code=400, detail="For a pasted transcript, enter the URL of one video.")
+
+    canonical_url = (
+        f"https://www.youtube.com/playlist?list={item_id}" if is_playlist
+        else f"https://www.youtube.com/watch?v={item_id}"
+    )
     job_id = str(uuid.uuid4())
-    needs_transcription = False
-    warning_msg = None
-    transcribe_duration = None
-
-    # Synchronous check for subtitles
-    ydl_opts = {
-        'quiet': True,
-        'noplaylist': not is_playlist,
-        'playlistend': 1,
-        'nocheckcertificate': True,
-        'extractor_args': {
-            'youtube': {
-                'player_client': ['android', 'web']
-            }
-        },
-    }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        try:
-            info_dict = ydl.extract_info(url, download=False)
-            if is_playlist and 'entries' in info_dict and info_dict['entries']:
-                # check the first video for a playlist
-                first_video = info_dict['entries'][0]
-                subs = first_video.get('subtitles', {})
-                auto_subs = first_video.get('automatic_captions', {})
-            else:
-                subs = info_dict.get('subtitles', {})
-                auto_subs = info_dict.get('automatic_captions', {})
-            
-            has_en_subs = any(lang.startswith('en') for lang in list(subs.keys()) + list(auto_subs.keys()))
-            
-            if not has_en_subs:
-                if is_playlist:
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "message": "This playlist does not have English subtitles. We currently cannot process playlists without subtitles.",
-                            "status": "failed",
-                            "is_playlist": True
-                        }
-                    )
-                else:
-                    needs_transcription = True
-                    duration = info_dict.get('duration', 0)
-                    if duration > 1800: # 30 minutes
-                        warning_msg = "No subtitles found. Video is longer than 30 minutes, so only the first 30 minutes will be transcribed."
-                        transcribe_duration = 1800
-                    else:
-                        warning_msg = "No subtitles found. We are downloading and transcribing the audio, which may take some time."
-        except Exception as e:
-            needs_transcription = True
-            warning_msg = "Could not check subtitles. Will attempt to transcribe audio if needed."
-
-    # Temporary filename placeholder
     job = Job(job_id=job_id, filename=f"youtube_{item_id}", user_id=user_id)
     _register_job(job)
 
-    background_tasks.add_task(
-        process_youtube_pipeline,
-        url,
-        item_id,
-        job_id,
-        user_id,
-        is_playlist,
-        needs_transcription,
-        transcribe_duration
-    )
-
-    if is_playlist and not needs_transcription:
-        warning_msg = "You are uploading a playlist. It may take longer, and we will only index the first 5 videos to ensure efficiency."
+    if transcript is None:
+        background_tasks.add_task(process_youtube_pipeline, canonical_url, item_id, job_id, user_id, is_playlist)
+    else:
+        background_tasks.add_task(process_pasted_youtube_transcript, canonical_url, item_id, transcript, job_id, user_id)
 
     return JSONResponse(
         status_code=202,
         content={
-            "message": warning_msg if warning_msg else "YouTube processing started",
+            "message": "Indexing up to five playlist videos." if is_playlist else "Indexing YouTube transcript.",
             "job_id": job_id,
-            "filename": f"youtube_{item_id}",
+            "filename": job.filename,
             "status": job.status.value,
             "is_playlist": is_playlist,
-            "needs_transcription": needs_transcription
-        }
+        },
     )

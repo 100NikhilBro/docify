@@ -33,15 +33,29 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <ClerkProvider afterSignOutUrl="/">
       <html
         lang="en"
+        suppressHydrationWarning
         className={`${body.variable} ${display.variable} ${mono.variable} h-full antialiased`}
       >
         <body className="min-h-full flex flex-col bg-background text-foreground">
-          {children}
+          <script dangerouslySetInnerHTML={{ __html: `try {
+            const saved = localStorage.getItem("docify-workspace-theme");
+            if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+          } catch {}` }} />
+          <ClerkProvider afterSignOutUrl="/" appearance={{ variables: {
+            colorPrimary: "var(--accent)",
+            colorPrimaryForeground: "var(--accent-foreground)",
+            colorBackground: "var(--surface)",
+            colorForeground: "var(--foreground)",
+            colorMutedForeground: "var(--muted)",
+            colorInput: "var(--surface-2)",
+            colorInputForeground: "var(--foreground)",
+            colorBorder: "var(--border-subtle)",
+          } }}>
+            {children}
+          </ClerkProvider>
         </body>
       </html>
-    </ClerkProvider>
   );
 }

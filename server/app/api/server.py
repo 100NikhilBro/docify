@@ -47,7 +47,8 @@ from app.ingestion import private_storage
 
 
 class YouTubeRequest(BaseModel):
-    url: str
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
+    transcript: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150000)]] = None
 
 
 # Record start time to report uptime on the health endpoint
@@ -232,7 +233,11 @@ async def upload_youtube(
     Ingest a YouTube video transcript.
     """
     await restore_documents(user_id)
-    return await upload_youtube_url(request.url, background_tasks, user_id=user_id)
+    if request.transcript is None:
+        return await upload_youtube_url(request.url, background_tasks, user_id=user_id)
+    return await upload_youtube_url(
+        request.url, background_tasks, user_id=user_id, transcript=request.transcript,
+    )
 
 
 @app.get("/upload/files")

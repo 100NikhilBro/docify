@@ -94,7 +94,7 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
         transition-all duration-300 ease-in-out overflow-hidden
         ${
           isOpen
-            ? "w-[min(100vw,700px)] sm:w-[500px] md:w-[600px] lg:w-[680px] xl:w-[760px] 2xl:w-[860px] opacity-100"
+            ? "w-full xl:w-[min(39vw,720px)] opacity-100"
             : "w-0 opacity-0 border-none"
         }
       `}
@@ -102,7 +102,7 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
     >
       {isOpen && citation && (
         <div className="flex flex-col h-full overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-2.5 bg-surface-2/80 border-b border-border-subtle text-foreground flex-shrink-0 select-none shadow-[var(--shadow-soft)] z-10">
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-4 bg-surface-2/80 border-b border-border-subtle text-foreground flex-shrink-0 select-none shadow-[var(--shadow-soft)] z-10">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-7 h-7 rounded-lg bg-surface flex items-center justify-center flex-shrink-0 border border-border-subtle">
                 {citation.source.toLowerCase().endsWith(".txt") ? (
@@ -115,7 +115,7 @@ export default function PdfViewerPanel({ citation, onClose }: PdfViewerPanelProp
                   </svg>
                 )}
               </div>
-              <p className="text-xs font-semibold text-foreground truncate max-w-[280px] md:max-w-[400px]" title={citation.source}>
+              <p className="text-xs font-semibold text-foreground truncate" title={citation.source}>
                 {citation.source}
               </p>
             </div>

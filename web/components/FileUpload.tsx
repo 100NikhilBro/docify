@@ -14,6 +14,7 @@ interface UploadTask {
   progress: number;
   jobId: string | null;
   error: string | null;
+  youtubeUrl?: string;
 }
 
 export default function FileUpload({
@@ -38,6 +39,9 @@ export default function FileUpload({
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [ytUrl, setYtUrl] = useState("");
+  const [ytTranscript, setYtTranscript] = useState("");
+  const [showTranscript, setShowTranscript] = useState(false);
+  const [youtubeError, setYoutubeError] = useState("");
   const [isSubmittingYt, setIsSubmittingYt] = useState(false);
 
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
@@ -288,55 +292,42 @@ export default function FileUpload({
     setUploadTasks((prev) => [...prev, newTask]);
   };
 
-  const handleYoutubeSubmit = async (url: string) => {
-    if (!url.trim()) {
-      alert("Please enter a YouTube video URL.");
-      return;
-    }
-    
+  const handleYoutubeSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const url = ytUrl.trim();
+    const transcript = ytTranscript.trim();
+    if (!url || (showTranscript && !transcript) || isSubmittingYt) return;
+
     setIsSubmittingYt(true);
+    setYoutubeError("");
     try {
       const token = await getToken();
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
-      }
-      
       const response = await fetch(`${API_BASE}/upload/youtube`, {
         method: "POST",
-        headers,
-        body: JSON.stringify({ url }),
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ url, ...(showTranscript ? { transcript } : {}) }),
       });
-
       if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.detail || "Failed to start YouTube processing");
+        const error = await response.json().catch(() => null);
+        throw new Error(typeof error?.detail === "string" ? error.detail : "Could not start the import. Please try again.");
       }
 
       const data = await response.json();
-      
-      if (data.warning) {
-        alert(data.warning);
-      }
-      
-      const taskId = `youtube-${data.job_id || Date.now()}`;
-      const newTask: UploadTask = {
-        id: taskId,
-        file: null,
-        filename: data.filename || `youtube_${Date.now()}`,
+      setUploadTasks((previous) => [...previous, {
+        id: `youtube-${data.job_id}`,
+        filename: data.filename,
         status: "queued",
         progress: 0,
+        file: null,
         jobId: data.job_id,
         error: null,
-      };
-
-      setUploadTasks((prev) => [...prev, newTask]);
-      setYtUrl(""); // Reset input
-
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to process YouTube URL");
+        youtubeUrl: showTranscript ? undefined : url,
+      }]);
+      setYtUrl("");
+      setYtTranscript("");
+      setShowTranscript(false);
+    } catch (error) {
+      setYoutubeError(error instanceof Error ? error.message : "Could not start the import.");
     } finally {
       setIsSubmittingYt(false);
     }
@@ -550,51 +541,56 @@ export default function FileUpload({
       )}
 
       {activeTab === "youtube" && (
-        <div className="space-y-3 p-3 bg-surface-2/40 border border-border-subtle rounded-xl">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded bg-rose-500/10 border border-rose-500/20 flex items-center justify-center">
-              <svg className="w-4 h-4 text-rose-500 fill-current" viewBox="0 0 24 24">
-                <path d="M23.498 6.163a3.003 3.003 0 0 0-2.11-2.108C19.524 3.545 12 3.545 12 3.545s-7.525 0-9.388.51a3.002 3.002 0 0 0-2.11 2.108C0 8.028 0 12 0 12s0 3.972.502 5.837a3.003 3.003 0 0 0 2.11 2.108c1.863.51 9.388.51 9.388.51s7.525 0 9.388-.51a3.002 3.002 0 0 0 2.11-2.108C24 15.972 24 12 24 12s0-3.972-.502-5.837zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <h4 className="text-xs font-semibold text-foreground">YouTube Indexer</h4>
-              <p className="text-[10px] text-muted truncate">Extract transcripts and index videos.</p>
-            </div>
-          </div>
-          
+        <form onSubmit={handleYoutubeSubmit} className="space-y-3 rounded-xl border border-border-subtle bg-surface-2/40 p-3 sm:p-4">
+          <label htmlFor="youtube-url" className="block text-sm font-medium">YouTube URL</label>
           <input
+            id="youtube-url"
             type="text"
+            inputMode="url"
+            autoComplete="off"
+            maxLength={2048}
             value={ytUrl}
-            onChange={(e) => setYtUrl(e.target.value)}
+            onChange={(event) => setYtUrl(event.target.value)}
             disabled={isSubmittingYt}
-            placeholder="YouTube Video URL (e.g. https://youtu.be/...)"
-            className="w-full px-3 py-2 bg-surface-2 border border-border-subtle rounded-xl focus:outline-none focus:ring-1 focus:ring-rose-500/50 focus:border-rose-500 text-xs text-foreground placeholder-muted transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            placeholder="https://youtu.be/…"
+            className="w-full rounded-xl border border-border-subtle bg-surface px-3 py-2.5 text-base placeholder-muted focus-visible:outline-accent sm:text-sm"
           />
-          
           <button
-            onClick={() => handleYoutubeSubmit(ytUrl)}
-            disabled={isSubmittingYt || !ytUrl.trim()}
-            className="w-full py-2 bg-rose-600 hover:bg-rose-500 disabled:bg-surface-2 text-white disabled:text-muted rounded-xl text-xs font-bold shadow-md disabled:shadow-none hover:shadow-[0_0_12px_rgba(244,63,94,0.25)] transition-all cursor-pointer flex items-center justify-center gap-1.5"
+            type="button"
+            aria-expanded={showTranscript}
+            onClick={() => setShowTranscript((visible) => !visible)}
+            disabled={isSubmittingYt}
+            className="min-h-10 rounded-md px-1 text-sm font-medium text-accent underline underline-offset-2"
           >
-            {isSubmittingYt ? (
-              <>
-                <svg className="animate-spin h-3.5 w-3.5 text-white/80" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                Initiating...
-              </>
-            ) : (
-              <>
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                </svg>
-                Summarize Video
-              </>
-            )}
+            {showTranscript ? "Import automatically instead" : "Paste a transcript instead"}
           </button>
-        </div>
+          {showTranscript && (
+            <div className="space-y-2">
+              <label htmlFor="youtube-transcript" className="block text-sm font-medium">Transcript</label>
+              <p id="transcript-help" className="text-sm text-muted">
+                Open the video on YouTube and choose Show transcript if available. Copy the text and timestamps here.
+              </p>
+              <textarea
+                id="youtube-transcript"
+                aria-describedby="transcript-help"
+                rows={5}
+                maxLength={150000}
+                value={ytTranscript}
+                disabled={isSubmittingYt}
+                onChange={(event) => setYtTranscript(event.target.value)}
+                className="w-full resize-y rounded-xl border border-border-subtle bg-surface p-3 text-base focus-visible:outline-accent sm:text-sm"
+              />
+            </div>
+          )}
+          {youtubeError && <p role="alert" className="wrap-anywhere text-sm text-danger">{youtubeError}</p>}
+          <button
+            type="submit"
+            disabled={isSubmittingYt || !ytUrl.trim() || (showTranscript && !ytTranscript.trim())}
+            className="min-h-11 w-full rounded-xl bg-accent px-3 text-sm font-semibold text-accent-foreground hover:bg-accent-strong disabled:bg-surface-2 disabled:text-muted"
+          >
+            {isSubmittingYt ? "Starting import…" : showTranscript ? "Index transcript" : "Import video"}
+          </button>
+        </form>
       )}
 
       {/* Upload Tasks Queue List */}
@@ -662,9 +658,19 @@ export default function FileUpload({
                 </div>
 
                 {task.error && (
-                  <p className="text-[9px] text-rose-500 leading-tight bg-rose-500/10 border border-rose-500/20 p-1.5 rounded-lg">
+                  <div className="wrap-anywhere rounded-lg border border-danger/20 bg-danger/10 p-2 text-xs leading-relaxed text-danger">
                     {task.error}
-                  </p>
+                    {task.youtubeUrl && (
+                      <button type="button" className="mt-1 block min-h-9 font-semibold underline underline-offset-2" onClick={() => {
+                        setYtUrl(task.youtubeUrl ?? "");
+                        setActiveTab("youtube");
+                        setShowTranscript(true);
+                        requestAnimationFrame(() => document.getElementById("youtube-transcript")?.focus());
+                      }}>
+                        Paste transcript
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             ))}

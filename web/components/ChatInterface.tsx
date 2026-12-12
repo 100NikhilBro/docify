@@ -374,7 +374,7 @@ export default function ChatInterface() {
       {/* ── Mobile backdrop for the conversations rail ───────────── */}
       {isSidebarOpen === true && (
         <div
-          className="fixed inset-0 z-30 bg-black/40 backdrop-blur-sm md:hidden"
+          className="fixed inset-0 z-30 bg-black/40 backdrop-blur-sm lg:hidden"
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
@@ -385,22 +385,22 @@ export default function ChatInterface() {
           z-40 flex h-full flex-col flex-shrink-0 overflow-hidden
           border-r border-border-subtle bg-surface/60 backdrop-blur-sm
           transition-[width,transform] duration-300 ease-in-out
-          fixed inset-y-0 left-0 w-72 md:static md:inset-auto
-          ${isSidebarOpen === null ? "invisible -translate-x-full md:visible md:translate-x-0 md:w-72" : isSidebarOpen
-            ? "translate-x-0 md:w-72"
-            : "invisible -translate-x-full md:translate-x-0 md:w-0 md:border-r-0"}
+          fixed inset-y-0 left-0 w-[min(18rem,88vw)] lg:static lg:inset-auto
+          ${isSidebarOpen === null ? "invisible -translate-x-full lg:visible lg:translate-x-0 lg:w-64" : isSidebarOpen
+            ? "translate-x-0 lg:w-64"
+            : "invisible -translate-x-full lg:translate-x-0 lg:w-0 lg:border-r-0"}
         `}
       >
-        <div className="flex h-full w-72 flex-col">
+        <div id="conversation-list" className="flex h-full w-full flex-col lg:w-64">
           {/* New chat */}
           <div className="p-3 flex-shrink-0">
             <button
               onClick={() => {
                 handleCreateSession("New Conversation", selectedFiles.length > 0 ? selectedFiles[0] : null);
-                setIsSidebarOpen((o) => (window.innerWidth < 768 ? false : o));
+                setIsSidebarOpen((o) => (window.innerWidth < 1024 ? false : o));
               }}
               disabled={busy}
-              className="w-full flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_8px_20px_rgba(124,108,240,0.22)] transition-all hover:bg-accent-strong disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_8px_20px_var(--accent-glow)] transition-all hover:bg-accent-strong disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -430,7 +430,7 @@ export default function ChatInterface() {
                       setStorageMessage(null);
                       followMessages.current = true;
                       setCurrentSessionId(sess.id);
-                      if (window.innerWidth < 768) setIsSidebarOpen(false);
+                      if (window.innerWidth < 1024) setIsSidebarOpen(false);
                     }}
                     className={`w-full text-left p-2.5 rounded-xl text-xs flex items-center gap-2.5 transition-all truncate border group cursor-pointer ${
                       currentSessionId === sess.id
@@ -472,10 +472,11 @@ export default function ChatInterface() {
         <div className="px-4 sm:px-6 py-3 border-b border-border-subtle flex items-center justify-between gap-3 flex-shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
-              onClick={() => setIsSidebarOpen((open) => !(open ?? window.matchMedia("(min-width: 768px)").matches))}
+              onClick={() => setIsSidebarOpen((open) => !(open ?? window.matchMedia("(min-width: 1024px)").matches))}
               className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-surface text-muted hover:text-foreground hover:bg-surface-2 transition-all cursor-pointer"
               title="Toggle conversations"
               aria-label="Toggle conversations"
+              aria-controls="conversation-list"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
@@ -493,7 +494,7 @@ export default function ChatInterface() {
                   onKeyDown={(event) => {
                     if (event.key === "Escape" && !isRenaming) setEditingTitle(null);
                   }}
-                  className="w-48 min-w-0 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-sm focus-visible:outline-accent"
+                  className="w-[min(12rem,100%)] min-w-0 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-sm focus-visible:outline-accent"
                 />
                 <button type="submit" disabled={isRenaming || !editingTitle.trim()} aria-label="Save title" className="rounded-md p-1.5 hover:bg-surface-2 disabled:opacity-50">
                   <Check size={16} />
@@ -578,7 +579,7 @@ export default function ChatInterface() {
                   </p>
                   <button
                     onClick={() => setIsSourcesOpen(true)}
-                    className="inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_10px_24px_rgba(124,108,240,0.22)] transition-all hover:bg-accent-strong cursor-pointer"
+                    className="inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_10px_24px_var(--accent-glow)] transition-all hover:bg-accent-strong cursor-pointer"
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -657,7 +658,7 @@ export default function ChatInterface() {
         </div>
 
         {/* Input Form */}
-        <div className="shrink-0 border-t border-border-subtle bg-surface/70 p-3 sm:p-4">
+        <div className="shrink-0 border-t border-border-subtle bg-surface/70 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4">
           {(isLoading || isStreaming) && (
             <p role="status" className="mx-auto mb-2 max-w-3xl px-2 text-xs text-muted">
               {isLoading ? "Preparing your answer…" : "Receiving your answer…"}
@@ -672,13 +673,13 @@ export default function ChatInterface() {
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Ask a question about your sources..."
-              className="min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-sm text-foreground placeholder-muted outline-none"
+              className="min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-base text-foreground placeholder-muted sm:text-sm outline-none"
             />
             <button
               onClick={() => sendMessage()}
               aria-label="Send message"
               disabled={busy || isLoadingMessages || !question.trim()}
-              className="px-5 py-3 bg-accent hover:bg-accent-strong disabled:bg-surface-2 text-accent-foreground disabled:text-muted rounded-xl font-medium shadow-[0_10px_24px_rgba(124,108,240,0.22)] disabled:shadow-none disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
+              className="px-5 py-3 bg-accent hover:bg-accent-strong disabled:bg-surface-2 text-accent-foreground disabled:text-muted rounded-xl font-medium shadow-[0_10px_24px_var(--accent-glow)] disabled:shadow-none disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
             >
               {isLoading || isStreaming ? (
                 <div className="w-4 h-4 border-2 border-accent-foreground border-t-transparent rounded-full animate-spin" />
@@ -699,7 +700,7 @@ export default function ChatInterface() {
       )}
       <aside
         className={`
-          fixed inset-y-0 right-0 z-50 flex h-full w-full sm:w-[420px] flex-col
+          fixed inset-y-0 right-0 z-50 flex h-full w-full sm:w-[min(30rem,100vw)] flex-col
           bg-surface border-l border-border-subtle shadow-2xl
           transition-transform duration-300 ease-in-out
           ${isSourcesOpen ? "translate-x-0" : "translate-x-full"}
@@ -729,7 +730,7 @@ export default function ChatInterface() {
             </svg>
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-5">
           <FileUpload
             mode="sidebar"
             uploadedFiles={uploadedFiles}
@@ -749,11 +750,11 @@ export default function ChatInterface() {
       {/* On mobile:  fixed overlay panel over the full screen.   */}
       <div
         className={`
-          md:relative md:flex md:h-full transition-all duration-300
+          xl:relative xl:flex xl:h-full transition-all duration-300
           ${
             activeCitation
-              ? "fixed inset-y-0 right-0 z-40 w-full md:w-auto md:static md:z-auto"
-              : "hidden md:flex md:w-0"
+              ? "fixed inset-y-0 right-0 z-40 w-full xl:w-auto xl:static xl:z-auto"
+              : "hidden xl:flex xl:w-0"
           }
         `}
       >

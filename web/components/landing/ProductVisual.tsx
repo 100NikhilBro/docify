@@ -29,7 +29,7 @@ export default function ProductVisual() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr]">
-          <div className="hidden flex-col gap-1.5 border-r border-border-subtle bg-[#fff8ef]/80 p-3 sm:flex">
+          <div className="hidden flex-col gap-1.5 border-r border-border-subtle bg-surface-2/65 p-3 sm:flex">
             <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
               Sources
             </p>
@@ -84,7 +84,7 @@ export default function ProductVisual() {
                     ].map((c) => (
                       <span
                         key={c.label}
-                        className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-[#fff8ef] px-2 py-1 text-[10px] font-medium text-muted"
+                        className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface-2 px-2 py-1 text-[10px] font-medium text-muted"
                       >
                         <c.icon className="h-3 w-3 text-accent" />
                         {c.label}
