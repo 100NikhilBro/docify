@@ -25,6 +25,7 @@ export const nav = {
     { label: "How it works", href: "#how-it-works" },
     { label: "Features", href: "#features" },
     { label: "Live demo", href: "#demo" },
+    { label: "Notes demo", href: "#notes-demo" },
     { label: "FAQ", href: "#faq" },
   ],
 };

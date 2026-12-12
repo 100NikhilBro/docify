@@ -4,6 +4,7 @@ import Hero from "@/components/landing/Hero";
 import FormatStrip from "@/components/landing/FormatStrip";
 import HowItWorks from "@/components/landing/HowItWorks";
 import Features from "@/components/landing/Features";
+import NotesDemo from "@/components/landing/NotesDemo";
 import InteractiveDemo from "@/components/landing/InteractiveDemo";
 import Capabilities from "@/components/landing/Capabilities";
 import Faq from "@/components/landing/Faq";
@@ -20,6 +21,7 @@ export default function Home() {
         <HowItWorks />
         <Features />
         <InteractiveDemo />
+        <NotesDemo />
         <Capabilities />
         <Faq />
         <Cta />
