@@ -92,8 +92,8 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 - **Source Citations** — Provides page or timestamp citations where supported.
 - **Authentication & Isolation** — Uses Clerk JWT authentication and user-scoped retrieval and file access.
 - **Saved conversations** — Rename chats in the workspace. Supabase stores chat history in production, and private Storage keeps completed source files and parsed artifacts available across backend restarts.
-- **Notes canvas** — Open **Notes** to arrange text, boxes, and arrows with a small color palette. Choose **Save to notes** on an answer to capture it as editable canvas text. The canvas saves in the current browser for the signed-in account. Existing notes and sketches remain visible after the update.
-- **Responsive light UI** — The cream-and-purple theme is shared across the landing page, chat, Sources drawer, citation viewer, and Notes board.
+- **Notes canvas** — Open **Notes** to write directly on the canvas, draw with a freehand pen, and add boxes or arrows. Use Select to move an item, Shift-click to select several, and Delete to remove them. **Save to notes** captures answer text. The canvas saves in the current browser for the signed-in account, including existing notes and sketches.
+- **Responsive workspace** — The landing page uses Docify’s cream-and-purple theme. The chat header has an optional dark mode for the workspace, including its Sources drawer, citation viewer, and Notes board.
 
 ---
 

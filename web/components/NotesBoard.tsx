@@ -1,21 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { ArrowUpRight, MousePointer2, Square, Trash2, Type, X } from "lucide-react";
+import { ArrowUpRight, MousePointer2, Pencil, Square, Trash2, Type, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 type Point = [number, number];
-type Tool = "select" | "text" | "box" | "arrow";
+type Tool = "select" | "text" | "box" | "arrow" | "pen";
 type Item = {
   id: string;
   kind: Exclude<Tool, "select">;
   color: string;
   start: Point;
   end: Point;
+  points?: Point[];
   text?: string;
   source?: string;
 };
-type Board = { items: Item[]; strokes: Point[][] };
+type Board = { items: Item[] };
 type Capture = { text: string; source: string };
 
 const colors = [
@@ -26,11 +27,18 @@ const colors = [
   { name: "Red", value: "#a23748" },
 ];
 
+function visibleColor(color: string) {
+  const name = colors.find((entry) => entry.value === color)?.name.toLowerCase();
+  if (name === "ink") return "var(--foreground)";
+  return name ? `var(--board-${name}, ${color})` : "var(--foreground)";
+}
+
 const tools = [
   { value: "select", label: "Select and move", icon: MousePointer2 },
   { value: "text", label: "Text", icon: Type },
   { value: "box", label: "Box", icon: Square },
   { value: "arrow", label: "Arrow", icon: ArrowUpRight },
+  { value: "pen", label: "Freehand pen", icon: Pencil },
 ] as const;
 
 function textItem(note: Capture, index: number): Item {
@@ -41,36 +49,51 @@ function textItem(note: Capture, index: number): Item {
 function loadBoard(key: string): Board {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? "null");
-    if (!value || !Array.isArray(value.strokes)) return { items: [], strokes: [] };
-    if (Array.isArray(value.items)) return { items: value.items, strokes: value.strokes };
-    if (Array.isArray(value.notes)) {
-      return {
-        items: value.notes.map((note: Capture & { id: string }, index: number) => ({
-          ...textItem(note, index), id: note.id,
-        })),
-        strokes: value.strokes,
-      };
-    }
+    if (!value) return { items: [] };
+    const items: Item[] = Array.isArray(value.items) ? value.items
+      : Array.isArray(value.notes) ? value.notes.map((note: Capture & { id: string }, index: number) => ({
+        ...textItem(note, index), id: note.id,
+      })) : [];
+    const sketches: Item[] = Array.isArray(value.strokes)
+      ? value.strokes.filter((points: Point[]) => points.length).map((points: Point[]) => ({
+        id: crypto.randomUUID(), kind: "pen", color: colors[1].value,
+        start: points[0], end: points[points.length - 1], points,
+      })) : [];
+    return { items: [...items, ...sketches] };
   } catch {
-    // An unreadable browser entry starts with an empty board.
+    return { items: [] };
   }
-  return { items: [], strokes: [] };
+}
+
+function bounds(item: Item) {
+  return (item.points ?? [item.start, item.end]).reduce(([left, top, right, bottom], [x, y]) =>
+    [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)],
+    [Infinity, Infinity, -Infinity, -Infinity]);
 }
 
 function Geometry({ item }: { item: Item }) {
   const [x, y] = item.start;
   const [endX, endY] = item.end;
+  if (item.kind === "pen") {
+    const points = item.points ?? [item.start, item.end];
+    if (points.length === 1) return <circle cx={x} cy={y} r="4" fill="currentColor" />;
+    const vertices = points.map((point) => point.join(",")).join(" ");
+    return <>
+      <polyline points={vertices} fill="none" stroke="transparent" strokeWidth="14" vectorEffect="non-scaling-stroke" />
+      <polyline points={vertices} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
+    </>;
+  }
   if (item.kind === "box") {
     return <rect x={Math.min(x, endX)} y={Math.min(y, endY)}
       width={Math.abs(endX - x)} height={Math.abs(endY - y)}
-      fill={item.color} fillOpacity=".06" stroke={item.color} strokeWidth="2" vectorEffect="non-scaling-stroke" />;
+      fill="currentColor" fillOpacity=".06" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />;
   }
   const angle = Math.atan2(endY - y, endX - x);
   const wing = (offset: number) => `${endX - 17 * Math.cos(angle + offset)},${endY - 17 * Math.sin(angle + offset)}`;
   return <>
     <line x1={x} y1={y} x2={endX} y2={endY} stroke="transparent" strokeWidth="14" vectorEffect="non-scaling-stroke" />
     <path d={`M${x},${y} L${endX},${endY} M${wing(-0.48)} L${endX},${endY} L${wing(0.48)}`}
-      fill="none" stroke={item.color} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
+      fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
   </>;
 }
 
@@ -87,7 +110,8 @@ export default function NotesBoard({ account, capture, onClose }: {
   });
   const [board, setBoard] = useState<Board>(() => captured
     ? { ...initial, items: [...initial.items, captured] } : initial);
-  const [selectedId, setSelectedId] = useState(captured?.id ?? "");
+  const [selectedIds, setSelectedIds] = useState<string[]>(captured ? [captured.id] : []);
+  const [editingId, setEditingId] = useState("");
   const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState(colors[0].value);
   const [preview, setPreview] = useState<Item | null>(null);
@@ -95,8 +119,7 @@ export default function NotesBoard({ account, capture, onClose }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const gesture = useRef<{ pointer: number; anchor: Point; item: Item; moving: boolean } | null>(null);
-  const selected = board.items.find((item) => item.id === selectedId);
-  const canvasHeight = board.items.reduce((height, item) => Math.max(height, Math.max(item.start[1], item.end[1]) + 110), 600);
+  const canvasHeight = board.items.reduce((height, item) => Math.max(height, bounds(item)[3] + 110), 600);
 
   useEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
@@ -134,8 +157,22 @@ export default function NotesBoard({ account, capture, onClose }: {
     };
     save([...board.items, item]);
     setTool("select");
-    setSelectedId(item.id);
-    requestAnimationFrame(() => editor.current?.focus());
+    setSelectedIds([item.id]);
+    editText(item.id);
+  }
+
+  function editText(id: string) {
+    setEditingId(id);
+    requestAnimationFrame(() => {
+      editor.current?.focus();
+    });
+  }
+
+  function removeSelection() {
+    if (!selectedIds.length) return;
+    save(board.items.filter((item) => !selectedIds.includes(item.id)));
+    setSelectedIds([]);
+    setEditingId("");
   }
 
   function point(event: PointerEvent<HTMLDivElement>): Point {
@@ -147,7 +184,7 @@ export default function NotesBoard({ account, capture, onClose }: {
   }
 
   function begin(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || gesture.current) return;
+    if (event.button !== 0 || gesture.current || (event.target as Element).closest("textarea")) return;
     const start = point(event);
     if (tool === "text") {
       addText(start);
@@ -156,12 +193,16 @@ export default function NotesBoard({ account, capture, onClose }: {
     const id = (event.target as Element).closest("[data-board-item]")?.getAttribute("data-board-item");
     const existing = board.items.find((item) => item.id === id);
     if (tool === "select") {
-      setSelectedId(existing?.id ?? "");
+      if (event.shiftKey && existing) {
+        setSelectedIds((ids) => ids.includes(existing.id) ? ids.filter((id) => id !== existing.id) : [...ids, existing.id]);
+        return;
+      }
+      setSelectedIds(existing ? [existing.id] : []);
       if (!existing) return;
       setColor(existing.color);
       gesture.current = { pointer: event.pointerId, anchor: start, item: existing, moving: true };
     } else {
-      const item: Item = { id: crypto.randomUUID(), kind: tool, color, start, end: start };
+      const item: Item = { id: crypto.randomUUID(), kind: tool, color, start, end: start, points: tool === "pen" ? [start] : undefined };
       gesture.current = { pointer: event.pointerId, anchor: start, item, moving: false };
       setPreview(item);
     }
@@ -169,16 +210,18 @@ export default function NotesBoard({ account, capture, onClose }: {
   }
 
   function gestureItem(active: NonNullable<typeof gesture.current>, end: Point): Item {
-    if (!active.moving) return { ...active.item, end };
+    if (!active.moving) {
+      const points = active.item.points;
+      return { ...active.item, end, points: points && points.length < 2000 ? [...points, end] : points };
+    }
     const { item, anchor } = active;
     const maxX = item.kind === "text" ? 675 : 1000;
     const maxY = canvasHeight - (item.kind === "text" ? 90 : 0);
-    const dx = Math.max(-Math.min(item.start[0], item.end[0]),
-      Math.min(maxX - Math.max(item.start[0], item.end[0]), end[0] - anchor[0]));
-    const dy = Math.max(-Math.min(item.start[1], item.end[1]),
-      Math.min(maxY - Math.max(item.start[1], item.end[1]), end[1] - anchor[1]));
+    const [left, top, right, bottom] = bounds(item);
+    const dx = Math.max(-left, Math.min(maxX - right, end[0] - anchor[0]));
+    const dy = Math.max(-top, Math.min(maxY - bottom, end[1] - anchor[1]));
     const shift = ([x, y]: Point): Point => [x + dx, y + dy];
-    return { ...item, start: shift(item.start), end: shift(item.end) };
+    return { ...item, start: shift(item.start), end: shift(item.end), points: item.points?.map(shift) };
   }
 
   function finish(event: PointerEvent<HTMLDivElement>, commit: boolean) {
@@ -192,9 +235,9 @@ export default function NotesBoard({ account, capture, onClose }: {
       if (item.start.join() !== active.item.start.join() || item.end.join() !== active.item.end.join()) update(item);
       return;
     }
-    if (Math.hypot(item.end[0] - item.start[0], item.end[1] - item.start[1]) < 8) return;
+    if (item.kind !== "pen" && Math.hypot(item.end[0] - item.start[0], item.end[1] - item.start[1]) < 8) return;
     save([...board.items, item]);
-    setSelectedId(item.id);
+    setSelectedIds([item.id]);
     setTool("select");
   }
 
@@ -204,6 +247,16 @@ export default function NotesBoard({ account, capture, onClose }: {
 
   return (
     <dialog ref={dialog} aria-labelledby="notes-board-title" onClose={onClose}
+      onKeyDown={(event) => {
+        if (event.target instanceof HTMLTextAreaElement || event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.key === "Delete" || event.key === "Backspace") {
+          if (selectedIds.length) { event.preventDefault(); removeSelection(); }
+          return;
+        }
+        const shortcut: Record<string, Tool> = { v: "select", t: "text", r: "box", a: "arrow", p: "pen" };
+        const next = shortcut[event.key.toLowerCase()];
+        if (next) setTool(next);
+      }}
       className="fixed inset-0 m-auto max-h-[min(94dvh,56rem)] w-[min(calc(100%-1rem),64rem)] overflow-y-auto overscroll-contain rounded-xl border border-border-subtle bg-surface text-foreground shadow-xl backdrop:bg-black/35">
       <header className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 sm:px-6">
         <div>
@@ -226,62 +279,75 @@ export default function NotesBoard({ account, capture, onClose }: {
                 className="grid size-9 place-items-center rounded-full border border-transparent aria-pressed:border-foreground"
                 onClick={() => {
                   setColor(value);
-                  if (tool === "select" && selected) update({ ...selected, color: value });
+                  if (tool === "select" && selectedIds.length) save(board.items.map((item) => selectedIds.includes(item.id) ? { ...item, color: value } : item));
                 }}>
                 <span aria-hidden="true" className="size-4 rounded-full" style={{ background: value }} />
               </button>
             ))}
           </div>
-          <Button disabled={!selected} type="button" size="icon-lg" variant="ghost" aria-label="Delete selected item" title="Delete selected item"
-            onClick={() => {
-              save(board.items.filter((item) => item.id !== selectedId));
-              setSelectedId("");
-            }}><Trash2 /></Button>
+          <Button disabled={!selectedIds.length} type="button" size="icon-lg" variant="ghost" aria-label="Delete selection" title="Delete selection (Delete)"
+            onClick={removeSelection}><Trash2 /></Button>
         </div>
         {saveError && <p role="alert" className="text-sm text-danger">Browser storage is unavailable. Copy your notes before closing.</p>}
         <div aria-label="Notes canvas" className={`notes-sketch relative min-h-64 touch-none overflow-hidden rounded-lg border border-border-subtle bg-surface-2 ${tool === "select" ? "cursor-default" : "cursor-crosshair"}`}
           style={{ aspectRatio: `1000 / ${canvasHeight}` }}
           onPointerDown={begin}
+          onDoubleClick={(event) => {
+            if (tool !== "select") return;
+            const id = document.elementFromPoint(event.clientX, event.clientY)
+              ?.closest("[data-board-item]")?.getAttribute("data-board-item");
+            if (id && board.items.some((item) => item.id === id && item.kind === "text")) editText(id);
+          }}
           onPointerMove={(event) => {
             const active = gesture.current;
-            if (active?.pointer === event.pointerId) setPreview(gestureItem(active, point(event)));
+            if (active?.pointer !== event.pointerId) return;
+            const item = gestureItem(active, point(event));
+            if (!active.moving && item.kind === "pen") active.item = item;
+            setPreview(item);
           }}
           onPointerUp={(event) => finish(event, true)}
           onPointerCancel={(event) => finish(event, false)}
           onLostPointerCapture={(event) => finish(event, false)}>
           <svg aria-hidden="true" className="absolute inset-0 size-full" viewBox={`0 0 1000 ${canvasHeight}`} preserveAspectRatio="none">
-            {board.strokes.map((stroke, index) => stroke.length === 1
-              ? <circle key={index} cx={stroke[0][0]} cy={stroke[0][1]} r="4" fill="var(--accent)" />
-              : <polyline key={index} points={stroke.map((entry) => entry.join(",")).join(" ")} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />)}
             {displayed.filter((item) => item.kind !== "text").map((item) => (
-              <g key={item.id} data-board-item={item.id}
-                className={item.id === selectedId ? "drop-shadow-[0_0_2px_currentColor]" : undefined}>
+              <g key={item.id} data-board-item={item.id} style={{ color: visibleColor(item.color) }}>
                 <Geometry item={item} />
+                {selectedIds.includes(item.id) && (() => {
+                  const [left, top, right, bottom] = bounds(item);
+                  return <rect x={left - 8} y={top - 8} width={right - left + 16} height={bottom - top + 16}
+                    fill="none" stroke="var(--accent)" strokeDasharray="4 4" strokeWidth="1.5"
+                    vectorEffect="non-scaling-stroke" pointerEvents="none" />;
+                })()}
               </g>
             ))}
           </svg>
-          {displayed.filter((item) => item.kind === "text").map((item) => (
-            <button key={item.id} type="button" data-board-item={item.id}
-              aria-pressed={item.id === selectedId}
-              onClick={() => { if (tool === "select") { setSelectedId(item.id); setColor(item.color); } }}
+          {displayed.filter((item) => item.kind === "text").map((item) => {
+            const style = { left: `${item.start[0] / 10}%`, top: `${item.start[1] * 100 / canvasHeight}%`, color: visibleColor(item.color) };
+            if (editingId === item.id) {
+              return <textarea key={item.id} ref={editor} aria-label={item.source || "Edit canvas text"} rows={4}
+                value={item.text ?? ""} maxLength={20000} style={style}
+                onChange={(event) => update({ ...item, text: event.target.value })}
+                onBlur={() => setEditingId("")}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setEditingId(""); }
+                }}
+                className="absolute z-10 w-[31%] resize-y rounded border border-accent bg-surface p-1 text-base leading-snug outline-none sm:text-sm" />;
+            }
+            return <button key={item.id} type="button" data-board-item={item.id}
+              aria-pressed={selectedIds.includes(item.id)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") { event.preventDefault(); setSelectedIds([item.id]); editText(item.id); }
+              }}
               className="absolute w-[31%] rounded border border-transparent px-1 py-0.5 text-left text-xs leading-snug wrap-anywhere aria-pressed:border-current sm:text-sm"
-              style={{ left: `${item.start[0] / 10}%`, top: `${item.start[1] * 100 / canvasHeight}%`, color: item.color }}>
+              style={style}>
               <span className="line-clamp-4 whitespace-pre-wrap">{item.text || "Empty text"}</span>
-            </button>
-          ))}
-          {board.items.length === 0 && board.strokes.length === 0 && !preview && (
+            </button>;
+          })}
+          {board.items.length === 0 && !preview && (
             <p className="pointer-events-none absolute inset-x-4 top-1/2 -translate-y-1/2 text-center text-sm text-muted">Choose Text, Box, or Arrow to start.</p>
           )}
         </div>
-        {selected?.kind === "text" && (
-          <label className="block space-y-1 text-sm">
-            <span>{selected.source || "Edit canvas text"}</span>
-            <textarea ref={editor} value={selected.text ?? ""} maxLength={20000} rows={3}
-              onChange={(event) => update({ ...selected, text: event.target.value })}
-              className="w-full resize-y rounded-md border border-border-subtle bg-surface p-2 text-base focus-visible:outline-accent" />
-          </label>
-        )}
-        <p className="text-xs text-muted">Tap to place text. Drag to draw boxes and arrows. Use Select to move or edit items.</p>
+        <p className="text-xs text-muted">Double-click text to edit. Drag with Select to move an item. Shift-click to select several, then press Delete.</p>
         <button className="sr-only focus:not-sr-only" type="button" onClick={() => addText([25, 25])}>Add text using keyboard</button>
       </div>
     </dialog>

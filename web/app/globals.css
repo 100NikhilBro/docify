@@ -23,6 +23,26 @@
   --danger: #a52543;
 }
 
+[data-chat-theme="dark"] {
+  color-scheme: dark;
+  --background: #181720;
+  --foreground: #f2eff9;
+  --surface: #22212c;
+  --surface-2: #2b2938;
+  --border-subtle: #464255;
+  --muted: #c0b9cf;
+  --accent: #c2b3ff;
+  --accent-strong: #d6ccff;
+  --accent-soft: #393152;
+  --accent-foreground: #201632;
+  --accent-glow: #a58dff32;
+  --danger: #f8a6b7;
+  --board-purple: #c3b4ff;
+  --board-blue: #97c9ff;
+  --board-green: #86d6ae;
+  --board-red: #ff9bb0;
+}
+
 html {
   color-scheme: only light;
   scroll-behavior: smooth;
