@@ -193,7 +193,7 @@ export const faqs: FaqItem[] = [
   {
     question: "What kinds of files can I use?",
     answer:
-      "PDFs, Word documents (DOCX), and PowerPoint decks (PPTX), plus YouTube links. For videos, the audio is transcribed automatically so you can ask about what was said.",
+      "PDFs, Word documents (DOCX), and PowerPoint decks (PPTX), plus YouTube links. If YouTube blocks automatic import, you can paste the video's transcript instead.",
   },
   {
     question: "How do I know the answers are accurate?",

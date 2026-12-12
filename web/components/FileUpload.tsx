@@ -17,6 +17,25 @@ interface UploadTask {
   youtubeUrl?: string;
 }
 
+function youtubeWatchUrl(value: string): string | null {
+  try {
+    const input = value.trim();
+    const url = new URL(input.includes("://") ? input : `https://${input}`);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.port) return null;
+    let videoId: string | null = null;
+    if (url.hostname === "youtu.be") {
+      videoId = /^\/([\w-]{11})\/?$/.exec(url.pathname)?.[1] ?? null;
+    } else if (["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) {
+      videoId = url.pathname === "/watch" || url.pathname === "/watch/"
+        ? url.searchParams.get("v")
+        : /^\/(?:shorts|live|embed|v)\/([\w-]{11})\/?$/.exec(url.pathname)?.[1] ?? null;
+    }
+    return videoId && /^[\w-]{11}$/.test(videoId) ? `https://www.youtube.com/watch?v=${videoId}` : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function FileUpload({
   mode = "card",
   uploadedFiles,
@@ -42,6 +61,7 @@ export default function FileUpload({
   const [ytTranscript, setYtTranscript] = useState("");
   const [showTranscript, setShowTranscript] = useState(false);
   const [youtubeError, setYoutubeError] = useState("");
+  const transcriptVideoUrl = showTranscript ? youtubeWatchUrl(ytUrl) : null;
   const [isSubmittingYt, setIsSubmittingYt] = useState(false);
 
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
@@ -568,8 +588,14 @@ export default function FileUpload({
             <div className="space-y-2">
               <label htmlFor="youtube-transcript" className="block text-sm font-medium">Transcript</label>
               <p id="transcript-help" className="text-sm text-muted">
-                Open the video on YouTube and choose Show transcript if available. Copy the text and timestamps here.
+                Use <strong>Show transcript</strong> in the video description, then copy the text and timestamps here.
               </p>
+              {transcriptVideoUrl && (
+                <a href={transcriptVideoUrl} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex min-h-10 items-center rounded-md border border-border-subtle bg-surface px-3 text-sm font-medium text-accent hover:bg-accent-soft">
+                  Open video on YouTube
+                </a>
+              )}
               <textarea
                 id="youtube-transcript"
                 aria-describedby="transcript-help"

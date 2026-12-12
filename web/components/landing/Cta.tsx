@@ -17,20 +17,20 @@ export default function Cta() {
           </div>
 
           <div className="relative">
-            <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-accent-foreground">
+            <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white/90">
               <span className="h-1.5 w-1.5 rounded-full bg-white" />
               {finalCta.badge}
             </span>
-            <h2 className="mx-auto mt-6 max-w-2xl text-balance font-display text-3xl font-semibold tracking-tight text-accent-foreground sm:text-5xl">
+            <h2 className="mx-auto mt-6 max-w-2xl text-balance font-display text-3xl font-semibold tracking-tight text-white sm:text-5xl">
               {finalCta.title}
             </h2>
-            <p className="mx-auto mt-5 max-w-xl text-pretty text-base leading-relaxed text-accent-foreground/85 sm:text-lg">
+            <p className="mx-auto mt-5 max-w-xl text-pretty text-base leading-relaxed text-white/80 sm:text-lg">
               {finalCta.subtitle}
             </p>
             <div className="mt-9 flex justify-center">
               <Link
                 href="/workspace"
-                className="group inline-flex items-center justify-center gap-2 rounded-full bg-surface px-6 py-4 text-sm font-semibold text-foreground sm:px-8 transition-transform hover:scale-[1.03]"
+                className="group inline-flex items-center justify-center gap-2 rounded-full bg-white px-8 py-4 text-sm font-semibold text-accent-strong transition-transform hover:scale-[1.03]"
               >
                 {finalCta.primary}
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />

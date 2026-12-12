@@ -1,42 +1,33 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: light;
-  --background: light-dark(#f5efe5, #181413);
-  --foreground: light-dark(#261c19, #f8e9dc);
-  --surface: light-dark(#fff9ef, #241c19);
-  --surface-2: light-dark(#eee2d5, #312522);
-  --border-subtle: light-dark(#d8c6b7, #513c35);
-  --muted: light-dark(#67534b, #d0b8aa);
-  --accent: light-dark(#a53821, #ff9774);
-  --accent-strong: light-dark(#842915, #ffb99e);
-  --accent-soft: light-dark(#f6dace, #493027);
-  --accent-foreground: light-dark(#fff9ed, #301710);
-  --accent-glow: light-dark(#aa361b28, #ff97742e);
-  --shadow-card: 0 10px 30px #22140e19;
-  --shadow-soft: 0 4px 16px #22140e15;
-  --paper: light-dark(#fff7df, #30231e);
-  --doodle: light-dark(#b3624e, #d69479);
-  --danger: light-dark(#aa2545, #fda4af);
-  --print: light-dark(#ff9b73, #ec815f);
-}
+  --background: #f6f1ea;
+  --foreground: #1c1917;
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-}
+  --surface: #fffcf8;
+  --surface-2: #efe8df;
+  --border-subtle: #e4d9cc;
+  --muted: #78716c;
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    color-scheme: dark;
-  }
+  /* Soft pastel purple accent */
+  --accent: #7c6cf0;
+  --accent-strong: #5b4fd6;
+  --accent-soft: rgba(124, 108, 240, 0.12);
+  --accent-foreground: #ffffff;
+  --accent-glow: rgba(167, 139, 250, 0.28);
+
+  --shadow-card: 0 10px 30px rgba(28, 25, 23, 0.06);
+  --shadow-soft: 0 4px 16px rgba(28, 25, 23, 0.05);
+  --paper: #fff8ef;
+  --doodle: #c4b5fd;
+  --danger: #a52543;
 }
 
 html {
+  color-scheme: only light;
   scroll-behavior: smooth;
   scroll-padding-top: 6rem;
 }
-
-@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 @theme inline {
   --color-background: var(--background);
@@ -277,46 +268,7 @@ body {
   content: none !important;
 }
 
-/* The preview borrows its halftone field from Aceternity's Grid and Dot Backgrounds. */
-.demo-print {
-  position: relative;
-  isolation: isolate;
-  padding: clamp(1rem, 3.1vw, 3rem);
-  background: var(--print);
-  clip-path: polygon(0 0, calc(100% - 1rem) 0, 100% 1rem, 100% 100%, 1rem 100%, 0 calc(100% - 1rem));
-}
-
-.demo-print::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-image:
-    radial-gradient(#69260f60 1px, transparent 1.4px),
-    linear-gradient(130deg, #ffdbaf99, transparent 55%, #ae381f44);
-  background-size: 9px 9px, 100% 100%;
-  mask-image: linear-gradient(120deg, black, #000a 45%, black);
-}
-
-.hero-field {
-  background: linear-gradient(118deg, var(--background) 30%, var(--surface) 100%);
-}
-
-.hero-title {
-  font-size: clamp(2.75rem, 8.2vw, 7.5rem);
-  font-weight: 500;
-  line-height: 0.94;
-  letter-spacing: -0.068em;
-}
-
-.hero-title em {
-  color: var(--accent);
-  font-weight: 500;
-}
-
-@media (min-width: 1024px) {
-  .hero-title {
-    font-size: clamp(4.125rem, 7.2vw, 7rem);
-  }
+.notes-sketch {
+  background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
+  background-size: 16px 16px;
 }

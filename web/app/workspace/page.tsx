@@ -1,6 +1,5 @@
 "use client";
 
-import ThemeToggle from "@/components/ThemeToggle";
 import ChatInterface from "@/components/ChatInterface";
 import Logo from "@/components/landing/Logo";
 import Link from "next/link";
@@ -10,7 +9,7 @@ import { brand } from "@/lib/landing-content";
 export default function WorkspacePage() {
   return (
     <div className="flex h-dvh w-full flex-col bg-background font-sans text-foreground">
-      <header className="relative flex h-14 flex-none items-center justify-between border-b border-border-subtle bg-surface px-4 sm:px-6">
+      <header className="relative flex h-14 flex-none items-center justify-between border-b border-border-subtle bg-surface/90 px-4 backdrop-blur-xl sm:px-6">
         <Link
           href="/"
           className="group flex items-center gap-2.5 transition-opacity hover:opacity-90"
@@ -26,7 +25,6 @@ export default function WorkspacePage() {
           </div>
         </Link>
         <div className="flex items-center gap-3 sm:gap-4">
-          <ThemeToggle />
           <UserButton
             appearance={{
               elements: { avatarBox: "h-8 w-8 ring-2 ring-border-subtle" },

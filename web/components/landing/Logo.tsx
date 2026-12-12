@@ -9,7 +9,7 @@ export default function Logo({
 }) {
   return (
     <span
-      className={`relative inline-flex items-center justify-center rounded-md bg-accent shadow-[0_6px_16px_var(--accent-glow)] ${className}`}
+      className={`relative inline-flex items-center justify-center rounded-2xl bg-accent shadow-[0_6px_16px_rgba(124,108,240,0.28)] ${className}`}
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
@@ -18,7 +18,7 @@ export default function Logo({
         height={size * 0.58}
         viewBox="0 0 24 24"
         fill="none"
-        className="text-accent-foreground"
+        className="text-white"
       >
         <rect
           x="6.5"
@@ -40,7 +40,7 @@ export default function Logo({
         />
         <path
           d="M6.7 11.5h5.6M6.7 14.3h3.4"
-          stroke="var(--accent)"
+          stroke="#F6F1EA"
           strokeWidth="1.7"
           strokeLinecap="round"
         />

@@ -3,9 +3,10 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowUp, Check, Pencil, X } from "lucide-react";
+import { ArrowUp, Check, NotebookPen, Pencil, X } from "lucide-react";
 import { API_BASE } from "../lib/api-base";
 import { CHAT_STREAM_TYPE, readChatStream } from "../lib/chat-stream";
+import NotesBoard from "./NotesBoard";
 import MarkdownRenderer from "./MarkdownRenderer";
 import FileUpload from "./FileUpload";
 import PdfViewerPanel, { type Citation } from "./PdfViewerPanel";
@@ -47,6 +48,7 @@ export default function ChatInterface() {
   // Layout state for the restructured, decluttered workspace shell
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean | null>(null);
   const [isSourcesOpen, setIsSourcesOpen] = useState(false);
+  const [board, setBoard] = useState<{ capture?: { text: string; source: string } } | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const followMessages = useRef(true);
@@ -374,7 +376,7 @@ export default function ChatInterface() {
       {/* ── Mobile backdrop for the conversations rail ───────────── */}
       {isSidebarOpen === true && (
         <div
-          className="fixed inset-0 z-30 bg-black/40 backdrop-blur-sm lg:hidden"
+          className="fixed inset-0 z-30 bg-black/25 lg:hidden"
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
@@ -383,7 +385,7 @@ export default function ChatInterface() {
       <aside
         className={`
           z-40 flex h-full flex-col flex-shrink-0 overflow-hidden
-          border-r border-border-subtle bg-surface/60 backdrop-blur-sm
+          border-r border-border-subtle bg-surface
           transition-[width,transform] duration-300 ease-in-out
           fixed inset-y-0 left-0 w-[min(18rem,88vw)] lg:static lg:inset-auto
           ${isSidebarOpen === null ? "invisible -translate-x-full lg:visible lg:translate-x-0 lg:w-64" : isSidebarOpen
@@ -400,7 +402,7 @@ export default function ChatInterface() {
                 setIsSidebarOpen((o) => (window.innerWidth < 1024 ? false : o));
               }}
               disabled={busy}
-              className="w-full flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_8px_20px_var(--accent-glow)] transition-all hover:bg-accent-strong disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground  transition-all hover:bg-accent-strong disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -516,18 +518,11 @@ export default function ChatInterface() {
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
-            {currentSessionId && (
-              <button
-                disabled={busy}
-                onClick={() => {
-                  setEditingTitle(null);
-                  setCurrentSessionId(null);
-                  setMessages([]);
-                  setIsLoadingMessages(false);
-                }}
-                className="hidden sm:inline-flex text-[10px] px-2.5 py-1.5 rounded-lg bg-surface-2 hover:bg-surface border border-border-subtle text-muted hover:text-foreground hover:border-accent/30 transition-all cursor-pointer"
-              >
-                Close Session
+            {userId && (
+              <button type="button" onClick={() => setBoard({})} aria-label="Open notes board"
+                className="inline-flex h-9 items-center gap-2 rounded-md border border-border-subtle px-2.5 text-sm font-medium hover:bg-surface-2">
+                <NotebookPen size={15} />
+                <span className="hidden sm:inline">Notes</span>
               </button>
             )}
             <button
@@ -579,7 +574,7 @@ export default function ChatInterface() {
                   </p>
                   <button
                     onClick={() => setIsSourcesOpen(true)}
-                    className="inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_10px_24px_var(--accent-glow)] transition-all hover:bg-accent-strong cursor-pointer"
+                    className="inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground  transition-all hover:bg-accent-strong cursor-pointer"
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -616,7 +611,7 @@ export default function ChatInterface() {
                   initial={reduceMotion ? false : { opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.18 }}
-                  className={`min-w-0 rounded-2xl px-4 py-3 ${
+                  className={`min-w-0 rounded-lg px-4 py-3 ${
                     msg.role === "user"
                       ? "ml-6 max-w-[85%] self-end bg-accent-soft text-foreground"
                       : "w-full self-start border border-border-subtle bg-surface text-foreground sm:px-5"
@@ -626,21 +621,29 @@ export default function ChatInterface() {
                     <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">{msg.content}</p>
                   ) : (
                     <div className="relative">
-                      {!isStreaming &&
-                        i === messages.length - 1 &&
-                        msg.content.trim().length > 0 &&
-                        !msg.content.startsWith("Sorry") && (
-                          <p className="mb-2 text-[10px] font-medium uppercase tracking-wider text-muted">
-                            {/\*\*Sources:\*\*/i.test(msg.content)
-                              ? "Generated answer · click a source to verify"
-                              : "Generated answer"}
-                          </p>
-                        )}
                       <MarkdownRenderer
                         content={msg.content}
                         isStreaming={isStreaming && i === messages.length - 1}
                         onCitationClick={handleCitationClick}
                       />
+                      {userId && msg.content.trim() && !(i === messages.length - 1 && (isLoading || isStreaming)) && (
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            const selection = window.getSelection();
+                            const answer = event.currentTarget.parentElement;
+                            const excerpt = selection?.anchorNode && selection.focusNode &&
+                              answer?.contains(selection.anchorNode) && answer.contains(selection.focusNode)
+                              ? selection.toString().trim() : "";
+                            setBoard({ capture: {
+                              text: (excerpt || msg.content).slice(0, 20000),
+                              source: getActiveSessionTitle(),
+                            } });
+                          }}
+                          className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border-subtle px-2.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground"
+                        ><NotebookPen size={14} /> Save to notes</button>
+                      )}
                       {isLoading && i === messages.length - 1 && msg.content === "" && (
                         <div className="flex gap-1 items-center py-1 mt-2">
                           <div className="w-1.5 h-1.5 bg-accent rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
@@ -679,7 +682,7 @@ export default function ChatInterface() {
               onClick={() => sendMessage()}
               aria-label="Send message"
               disabled={busy || isLoadingMessages || !question.trim()}
-              className="px-5 py-3 bg-accent hover:bg-accent-strong disabled:bg-surface-2 text-accent-foreground disabled:text-muted rounded-xl font-medium shadow-[0_10px_24px_var(--accent-glow)] disabled:shadow-none disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
+              className="px-5 py-3 bg-accent hover:bg-accent-strong disabled:bg-surface-2 text-accent-foreground disabled:text-muted rounded-xl font-medium  disabled:shadow-none disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
             >
               {isLoading || isStreaming ? (
                 <div className="w-4 h-4 border-2 border-accent-foreground border-t-transparent rounded-full animate-spin" />
@@ -691,10 +694,12 @@ export default function ChatInterface() {
         </div>
       </div>
 
+      {board && userId && <NotesBoard key={userId} account={userId} capture={board.capture} onClose={() => setBoard(null)} />}
+
       {/* ── Sources slide-over panel (declutters the rail) ───────── */}
       {isSourcesOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm"
+          className="fixed inset-0 z-50 bg-black/25"
           onClick={() => setIsSourcesOpen(false)}
         />
       )}

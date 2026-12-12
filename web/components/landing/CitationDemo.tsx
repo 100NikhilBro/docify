@@ -67,9 +67,9 @@ function Example({ example }: { example: (typeof examples)[number] }) {
           ))}
         </div>
       </div>
-      <div className="min-w-0 rotate-0 border border-[#d2bca0] bg-[#fff7df] px-3 py-3 text-[#35251e] shadow-[3px_3px_0_#d7bc9f] sm:rotate-1 sm:px-4" aria-live="polite">
-        <p className="border-b border-[#ddcbae] pb-2 font-mono text-[10px] uppercase tracking-wide wrap-anywhere">{example.filename} / {reference.label}</p>
-        <p className="mb-2 mt-3 font-display text-lg leading-tight">{reference.heading}</p>
+      <div className="min-w-0 rounded-md border border-border-subtle bg-surface-2 px-3 py-3 sm:px-4" aria-live="polite">
+        <p className="border-b border-border-subtle pb-2 font-mono text-[10px] uppercase tracking-wide wrap-anywhere">{example.filename} / {reference.label}</p>
+        <p className="mb-2 mt-3 font-semibold text-lg leading-tight">{reference.heading}</p>
         <PointerHighlight key={reference.label}>
           <p className="text-xs leading-relaxed sm:text-sm">{reference.excerpt}</p>
         </PointerHighlight>
@@ -81,7 +81,7 @@ function Example({ example }: { example: (typeof examples)[number] }) {
 export default function CitationDemo() {
   return (
     <section id="demo" aria-label="Interactive citation demo" className="demo-print min-w-0 scroll-mt-24">
-      <div className="relative rounded-lg border border-border-subtle bg-surface text-foreground shadow-[8px_10px_0_rgb(44_21_13/0.25)] sm:shadow-[13px_16px_0_rgb(44_21_13/0.27)]">
+      <div className="relative overflow-hidden rounded-xl border border-border-subtle bg-surface text-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-3 sm:px-4">
           <span className="flex items-center gap-2 text-sm font-semibold"><PanelsTopLeft size={16} aria-hidden="true" /> Workspace preview</span>
           <span className="font-mono text-[10px] uppercase tracking-wide text-muted">Sample data</span>
@@ -93,13 +93,13 @@ export default function CitationDemo() {
             ))}
           </TabsList>
           {examples.map((example) => (
-            <TabsContent key={example.name} value={example.name} className="min-w-0 focus-visible:outline-2 focus-visible:outline-ring">
+            <TabsContent key={example.name} value={example.name} className="enter-view min-w-0 focus-visible:outline-2 focus-visible:outline-ring">
               <Example example={example} />
             </TabsContent>
           ))}
         </Tabs>
       </div>
-      <p className="relative mt-5 font-mono text-[11px] font-medium text-[#351a12] sm:mt-6">Select a citation to open its source excerpt.</p>
+      <p className="relative mt-5 font-mono text-[11px] font-medium text-muted sm:mt-6">Select a citation to open its source excerpt.</p>
     </section>
   );
 }

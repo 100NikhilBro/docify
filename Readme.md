@@ -2,13 +2,16 @@
 
 ### Understand Your Documents Better
 
-Docify is a multimodal Retrieval-Augmented Generation (RAG) application that lets users ask questions about PDFs, Word documents, PowerPoint presentations, and YouTube videos. It combines hybrid retrieval and LLM-based generation to provide relevant answers with page or timestamp citations.
+Docify is a retrieval-augmented generation (RAG) workspace for asking questions about PDFs, Word documents, PowerPoint slides, plain text, and YouTube transcripts. It combines semantic and keyword search with answer verification, so users can open the page or timestamp behind a claim.
 
-## Overview
+## Hosted staging
 
+- [Docify web app](https://docify-staging-frontend.onrender.com/)
+- [FastAPI documentation](https://docify-staging-api.onrender.com/docs)
+- [Backend health check](https://docify-staging-api.onrender.com/health)
+- [Watch the demo](https://github.com/user-attachments/assets/14538c07-4069-43e7-a001-933b721cddb5)
 
-[Watch the Demo](https://github.com/user-attachments/assets/14538c07-4069-43e7-a001-933b721cddb5)
-
+Both Render services use the Free plan. The first request after inactivity can take longer while the service starts.
 
 ---
 
@@ -77,14 +80,17 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 
 ## Features
 
-- **Multimodal Document Processing** — Supports PDF, DOCX, PPTX, and YouTube transcripts.
+- **Source uploads** — Supports PDF, DOCX, PPTX, TXT, pasted text, and YouTube transcripts. Docify tries importing YouTube links automatically. If YouTube blocks access, choose **Paste transcript**, open the video, and copy the transcript with timestamps if available.
 - **Hybrid Retrieval** — Combines dense vector search with BM25 lexical search.
 - **Query Understanding** — Rewrites questions and classifies intent for specialized handling.
 - **Reranking** — Uses Jina reranking to improve candidate relevance, with a fallback scoring path.
 - **Context Expansion** — Retrieves neighboring chunks to provide additional context.
-- **Streaming Responses** — Streams generated answers to the client.
+- **Verified streaming** — The workspace displays answer text after claim verification and confirms completion when the chat turn is saved.
 - **Source Citations** — Provides page or timestamp citations where supported.
 - **Authentication & Isolation** — Uses Clerk JWT authentication and user-scoped retrieval and file access.
+- **Saved conversations** — Rename chats in the workspace. Supabase stores chat history in production, and private Storage keeps completed source files and parsed artifacts available across backend restarts.
+- **Notes board** — Select a passage in an answer and choose **Save to notes**, or open **Notes** to write and sketch. Notes and sketches persist in the current browser and are scoped to the signed-in account. They do not sync across devices.
+- **Responsive light UI** — The cream-and-purple theme is shared across the landing page, chat, Sources drawer, citation viewer, and Notes board.
 
 ---
 
@@ -92,7 +98,7 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 
 | Layer | Technology |
 |---|---|
-| Frontend | Next.js 16, React 19, Tailwind CSS 4 |
+| Frontend | Next.js 16, React 19, Tailwind CSS 4, shadcn/ui components |
 | Animations | Framer Motion |
 | Authentication | Clerk |
 | Backend | FastAPI, Uvicorn |
@@ -101,11 +107,20 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 | Vector Database | Qdrant |
 | Lexical Retrieval | BM25Okapi |
 | Reranking | Jina Reranker v2 Multilingual |
-| Production Chat Persistence | Supabase REST |
+| Persistence | Supabase Postgres and private Storage, Qdrant Cloud for vectors |
 
 ---
 
 ## Getting Started
+
+### Repository layout
+
+| Path | Contents |
+|---|---|
+| `web/` | Next.js landing page, workspace, citation viewer, and Notes board |
+| `server/app/` | FastAPI routes, document ingestion, retrieval, and answer verification |
+| `server/supabase/` | Chat schema, rename permission, and staging Storage and Realtime SQL |
+| `server/tests/` | Backend regression tests and reasoning baseline fixtures |
 
 ### Prerequisites
 
@@ -183,11 +198,17 @@ In a separate terminal:
 
 ```bash
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
 Open `http://localhost:3000` to access the application.
+
+## Staging deployment
+
+- Run the backend as a Render Docker web service from `server/`, with `/health` as its health check. Set `ALLOWED_ORIGINS` to the frontend URL and `CLERK_JWKS_URL` to the JWKS endpoint for the same Clerk instance as the frontend.
+- Run the frontend as a Render Node web service from `web/`. Build with `npm ci && npm run build`, start with `npm run start`, and set `NEXT_PUBLIC_BASE_API_URL=https://docify-staging-api.onrender.com`.
+- For a fresh Supabase project, apply [chat history SQL](server/supabase/chat_history.sql) and the [private Storage and Realtime SQL](server/supabase/staging_storage_realtime.sql). Existing chat schemas may need the [chat rename permission](server/supabase/chat_session_rename.sql). Keep the Supabase secret key on the backend. Use a persistent Qdrant collection for vectors. See the [backend staging notes](server/README.md#staging-with-an-ephemeral-filesystem).
 
 ---
 
@@ -198,12 +219,15 @@ Open `http://localhost:3000` to access the application.
 | POST | `/chat` | Ask a question and receive a streamed response |
 | GET | `/chat/sessions` | Retrieve chat sessions |
 | POST | `/chat/sessions` | Create a chat session |
+| PATCH | `/chat/sessions/{id}` | Rename an owned chat session |
 | GET | `/chat/sessions/{id}/messages` | Retrieve session messages |
+| POST | `/upload/youtube` | Import a YouTube link or index a supplied transcript |
+| GET | `/health` | Check API availability |
 | GET | `/files/...` | Access authorized files and images |
 
 Upload, job-status, file-listing, and deletion operations are also available through the upload API routes.
 
-The `/chat` endpoint streams plain text using FastAPI `StreamingResponse`; it does not currently use Server-Sent Events (SSE).
+The web app requests `application/x-ndjson` from `/chat`. The stream sends verified text followed by a completion event after the turn is saved, or an error event if saving fails. Existing plain-text clients remain supported.
 
 ---
 
@@ -220,7 +244,8 @@ python -m unittest discover -s tests -v
 
 ```bash
 cd web
-npx tsc --noEmit
+npm run lint
+npm run build
 ```
 
 ---

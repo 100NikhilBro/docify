@@ -60,7 +60,7 @@ export default function Reveal({
     <motion.div
       className={className}
       variants={variants}
-      initial="hidden"
+      initial={reduce ? false : "hidden"}
       whileInView="visible"
       viewport={{ once, margin: "-80px" }}
     >

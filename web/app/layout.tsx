@@ -35,14 +35,9 @@ export default function RootLayout({
   return (
       <html
         lang="en"
-        suppressHydrationWarning
         className={`${body.variable} ${display.variable} ${mono.variable} h-full antialiased`}
       >
         <body className="min-h-full flex flex-col bg-background text-foreground">
-          <script dangerouslySetInnerHTML={{ __html: `try {
-            const saved = localStorage.getItem("docify-workspace-theme");
-            if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
-          } catch {}` }} />
           <ClerkProvider afterSignOutUrl="/" appearance={{ variables: {
             colorPrimary: "var(--accent)",
             colorPrimaryForeground: "var(--accent-foreground)",
