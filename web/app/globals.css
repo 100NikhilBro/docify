@@ -1,6 +1,5 @@
 @import "tailwindcss";
 
-/* Docify — light-only Craft / document-product theme */
 :root {
   --background: #f6f1ea;
   --foreground: #1c1917;
@@ -21,6 +20,23 @@
   --shadow-soft: 0 4px 16px rgba(28, 25, 23, 0.05);
   --paper: #fff8ef;
   --doodle: #c4b5fd;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #17171d;
+  --foreground: #f0edf5;
+  --surface: #202028;
+  --surface-2: #2a2934;
+  --border-subtle: #3b3948;
+  --muted: #b3adbd;
+  --accent: #b5a9ff;
+  --accent-strong: #ccc2ff;
+  --accent-soft: rgba(181, 169, 255, 0.13);
+  --accent-foreground: #211a37;
+  --accent-glow: rgba(181, 169, 255, 0.2);
+  --shadow-card: 0 10px 30px rgb(0 0 0 / 20%);
+  --shadow-soft: 0 4px 16px rgb(0 0 0 / 15%);
 }
 
 html {

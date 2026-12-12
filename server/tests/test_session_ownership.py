@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -37,6 +38,12 @@ class TestSessionOwnership(unittest.TestCase):
             self.assertEqual(created.status_code, 200)
             session_id = created.json()["id"]
             messages_url = f"/chat/sessions/{session_id}/messages"
+            session_url = f"/chat/sessions/{session_id}"
+            self.assertEqual(client.patch(session_url, headers=other, json={"title": "Wrong owner"}).status_code, 404)
+            self.assertEqual(client.patch(session_url, headers=owner, json={"title": "  "}).status_code, 422)
+            renamed = client.patch(session_url, headers=owner, json={"title": "  Project notes  "})
+            self.assertEqual(renamed.status_code, 200)
+            self.assertEqual(client.get("/chat/sessions", headers=owner).json()[0]["title"], "Project notes")
 
             request = {"session_id": session_id, "question": "Fixture question"}
             self.assertEqual(client.get(messages_url, headers=other).status_code, 404)
@@ -51,6 +58,30 @@ class TestSessionOwnership(unittest.TestCase):
             self.assertEqual(calls, [("owner", session_id)])
             self.assertEqual([row["content"] for row in client.get(messages_url, headers=owner).json()], ["Fixture question"])
             self.assertEqual(client.get(messages_url, headers=other).status_code, 404)
+
+    def test_stream_acknowledges_success_and_reports_durable_save_failure(self):
+        async def stream(question, **_kwargs):
+            yield "Verified text."
+            if question == "Failed save":
+                raise sessions.ChatStorageUnavailable()
+
+        with (
+            patch.dict(os.environ, {"NODE_ENV": "production"}),
+            patch.object(server, "chat_session_belongs_to", new_callable=AsyncMock, return_value=True),
+            patch.object(server, "stream_question", stream),
+            patch.dict(server.app.dependency_overrides, {server.get_current_user: lambda: "owner"}),
+            TestClient(server.app) as client,
+        ):
+            for question, expected in (("Saved", "done"), ("Failed save", "error")):
+                response = client.post(
+                    "/chat",
+                    headers={"Accept": "application/x-ndjson"},
+                    json={"session_id": str(uuid4()), "question": question},
+                )
+                self.assertEqual(response.status_code, 200)
+                first, last = map(json.loads, response.text.splitlines())
+                self.assertEqual(first, {"type": "delta", "text": "Verified text."})
+                self.assertEqual(last["type"], expected)
 
     def test_production_accepts_signed_jwt_and_rejects_mock_even_with_flag(self):
         signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -91,6 +122,25 @@ class TestSessionOwnership(unittest.TestCase):
 
 
 class TestRemoteSessionOwnership(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_rename_filters_by_session_and_owner(self):
+        session_id = str(uuid4())
+        saved_row = {"id": session_id, "user_id": "owner", "title": "Updated chat"}
+
+        def respond(request):
+            self.assertEqual(request.method, "PATCH")
+            self.assertEqual(request.url.path, "/rest/v1/chat_sessions")
+            self.assertEqual(request.url.params["id"], f"eq.{session_id}")
+            self.assertEqual(request.url.params["user_id"], "eq.owner")
+            self.assertEqual(json.loads(request.content), {"title": "Updated chat"})
+            return httpx.Response(200, json=[saved_row])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with (
+            patch.multiple(sessions, SUPABASE_URL="https://db.invalid", SUPABASE_KEY="fixture"),
+            patch.object(sessions.httpx, "AsyncClient", return_value=client),
+        ):
+            self.assertEqual(await sessions.rename_chat_session(session_id, "owner", "Updated chat"), saved_row)
+
     async def test_remote_lookup_requires_session_and_owner(self):
         session_id = str(uuid4())
 

@@ -213,6 +213,24 @@ async def list_chat_sessions(user_id: str) -> List[dict]:
     })
 
 
+async def rename_chat_session(session_id: str, user_id: str, title: str) -> Optional[dict]:
+    if not _use_remote_chat():
+        with _local_db_lock:
+            for session in _local_sessions:
+                if session["id"] == session_id and session["user_id"] == user_id:
+                    session["title"] = title
+                    return session.copy()
+        return None
+
+    rows = await _chat_rows("PATCH", "chat_sessions", params={
+        "id": f"eq.{session_id}", "user_id": f"eq.{user_id}",
+    }, payload={"title": title})
+    if not rows:
+        return None
+    _expect_inserted_rows(rows, 1)
+    return rows[0]
+
+
 async def chat_session_belongs_to(session_id: str, user_id: str) -> bool:
     if not _use_remote_chat():
         with _local_db_lock:

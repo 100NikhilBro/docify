@@ -2,7 +2,10 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/nextjs";
+import { motion, useReducedMotion } from "framer-motion";
+import { ArrowUp, Check, Pencil, X } from "lucide-react";
 import { API_BASE } from "../lib/api-base";
+import { CHAT_STREAM_TYPE, readChatStream } from "../lib/chat-stream";
 import MarkdownRenderer from "./MarkdownRenderer";
 import FileUpload from "./FileUpload";
 import PdfViewerPanel, { type Citation } from "./PdfViewerPanel";
@@ -23,6 +26,7 @@ const HISTORY_UNAVAILABLE = "Chat history is temporarily unavailable. Please try
 
 export default function ChatInterface() {
   const { getToken, isLoaded, userId } = useAuth();
+  const reduceMotion = useReducedMotion();
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -37,15 +41,18 @@ export default function ChatInterface() {
   const [isCreatingSession, setIsCreatingSession] = useState(false);
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState<string | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
 
   // Layout state for the restructured, decluttered workspace shell
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean | null>(null);
   const [isSourcesOpen, setIsSourcesOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const followMessages = useRef(true);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (followMessages.current) messagesEndRef.current?.scrollIntoView({ behavior: "instant" });
   };
 
   useEffect(() => {
@@ -132,6 +139,7 @@ export default function ChatInterface() {
     if (isSendingRef.current) return;
 
     if (isLoaded && userId && currentSessionId) {
+      const controller = new AbortController();
       const fetchMessages = async () => {
         setIsLoadingMessages(true);
         try {
@@ -140,22 +148,23 @@ export default function ChatInterface() {
           if (token) {
             headers["Authorization"] = `Bearer ${token}`;
           }
-          const response = await fetch(`${API_BASE}/chat/sessions/${currentSessionId}/messages`, { headers });
+          const response = await fetch(`${API_BASE}/chat/sessions/${currentSessionId}/messages`, { headers, signal: controller.signal });
           if (response.status === 503) setStorageMessage(HISTORY_UNAVAILABLE);
           if (response.ok) {
             const data: Message[] = await response.json();
-            setMessages(data.map((m) => ({
+            if (!controller.signal.aborted) setMessages(data.map((m) => ({
               role: m.role,
               content: m.content
             })));
           }
         } catch (err) {
-          console.error("Error fetching messages:", err);
+          if (!controller.signal.aborted) console.error("Error fetching messages:", err);
         } finally {
-          setIsLoadingMessages(false);
+          if (!controller.signal.aborted) setIsLoadingMessages(false);
         }
       };
       fetchMessages();
+      return () => controller.abort();
     }
   }, [currentSessionId, isLoaded, userId, getToken]);
 
@@ -195,7 +204,7 @@ export default function ChatInterface() {
 
   const sendMessage = async (overrideQuestion?: string) => {
     const questionToSend = overrideQuestion || question;
-    if (!questionToSend.trim() || isLoading || isStreaming) return;
+    if (!questionToSend.trim() || isSendingRef.current || isLoadingMessages || isCreatingSession || isRenaming) return;
 
     let sessionId = currentSessionId;
     setStorageMessage(null);
@@ -205,6 +214,7 @@ export default function ChatInterface() {
     setIsLoading(true);
     setIsStreaming(false);
     isSendingRef.current = true;
+    followMessages.current = true;
 
     try {
       const token = await getToken();
@@ -227,6 +237,7 @@ export default function ChatInterface() {
 
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        Accept: CHAT_STREAM_TYPE,
       };
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
@@ -264,39 +275,29 @@ export default function ChatInterface() {
       }
       if (!response.ok) throw new Error("Failed to get response");
 
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("No response body");
-
-      const decoder = new TextDecoder();
       let assistantMessage = "";
 
       // Append blank message for assistant
       setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
 
-      let isFirstChunk = true;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        if (isFirstChunk) {
-          isFirstChunk = false;
+      await readChatStream(response, (delta) => {
+        if (!assistantMessage) {
           setIsLoading(false);
           setIsStreaming(true);
         }
 
-        assistantMessage += decoder.decode(value, { stream: true });
+        assistantMessage += delta;
         const content = assistantMessage;
         setMessages((prev) => [
           ...prev.slice(0, -1),
           { role: "assistant", content },
         ]);
-      }
+      });
     } catch (err) {
       console.error("Error sending message:", err);
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: "Sorry — something went wrong reaching Docify. Please try again in a moment." },
-      ]);
+      setMessages(messages);
+      setQuestion((current) => current || questionToSend);
+      setStorageMessage("The reply could not be confirmed. Reopen this conversation to check history before retrying.");
     } finally {
       setIsLoading(false);
       setIsStreaming(false);
@@ -306,8 +307,34 @@ export default function ChatInterface() {
     }
   };
 
+  const busy = isLoading || isStreaming || isCreatingSession || isRenaming;
+
+  const renameSession = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const title = editingTitle?.trim();
+    if (!title || !currentSessionId || busy) return;
+    setIsRenaming(true);
+    setStorageMessage(null);
+    try {
+      const token = await getToken();
+      const response = await fetch(`${API_BASE}/chat/sessions/${currentSessionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ title }),
+      });
+      if (!response.ok) throw new Error("Rename failed");
+      const updated: ChatSession = await response.json();
+      setSessions((previous) => previous.map((session) => session.id === updated.id ? updated : session));
+      setEditingTitle(null);
+    } catch {
+      setStorageMessage("Could not rename this chat. Please try again.");
+    } finally {
+      setIsRenaming(false);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       sendMessage();
     }
@@ -345,7 +372,7 @@ export default function ChatInterface() {
     <div className="w-full h-full flex overflow-hidden relative bg-background">
 
       {/* ── Mobile backdrop for the conversations rail ───────────── */}
-      {isSidebarOpen && (
+      {isSidebarOpen === true && (
         <div
           className="fixed inset-0 z-30 bg-black/40 backdrop-blur-sm md:hidden"
           onClick={() => setIsSidebarOpen(false)}
@@ -359,7 +386,9 @@ export default function ChatInterface() {
           border-r border-border-subtle bg-surface/60 backdrop-blur-sm
           transition-[width,transform] duration-300 ease-in-out
           fixed inset-y-0 left-0 w-72 md:static md:inset-auto
-          ${isSidebarOpen ? "translate-x-0 md:w-72" : "-translate-x-full md:translate-x-0 md:w-0 md:border-r-0"}
+          ${isSidebarOpen === null ? "invisible -translate-x-full md:visible md:translate-x-0 md:w-72" : isSidebarOpen
+            ? "translate-x-0 md:w-72"
+            : "invisible -translate-x-full md:translate-x-0 md:w-0 md:border-r-0"}
         `}
       >
         <div className="flex h-full w-72 flex-col">
@@ -370,7 +399,7 @@ export default function ChatInterface() {
                 handleCreateSession("New Conversation", selectedFiles.length > 0 ? selectedFiles[0] : null);
                 setIsSidebarOpen((o) => (window.innerWidth < 768 ? false : o));
               }}
-              disabled={isCreatingSession}
+              disabled={busy}
               className="w-full flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-foreground shadow-[0_8px_20px_rgba(124,108,240,0.22)] transition-all hover:bg-accent-strong disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -394,7 +423,12 @@ export default function ChatInterface() {
                 sessions.map((sess) => (
                   <button
                     key={sess.id}
+                    disabled={busy}
+                    aria-current={currentSessionId === sess.id ? "true" : undefined}
                     onClick={() => {
+                      setEditingTitle(null);
+                      setStorageMessage(null);
+                      followMessages.current = true;
                       setCurrentSessionId(sess.id);
                       if (window.innerWidth < 768) setIsSidebarOpen(false);
                     }}
@@ -438,27 +472,57 @@ export default function ChatInterface() {
         <div className="px-4 sm:px-6 py-3 border-b border-border-subtle flex items-center justify-between gap-3 flex-shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
-              onClick={() => setIsSidebarOpen((o) => !o)}
+              onClick={() => setIsSidebarOpen((open) => !(open ?? window.matchMedia("(min-width: 768px)").matches))}
               className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-surface text-muted hover:text-foreground hover:bg-surface-2 transition-all cursor-pointer"
-              title={isSidebarOpen ? "Collapse conversations" : "Show conversations"}
+              title="Toggle conversations"
               aria-label="Toggle conversations"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
               </svg>
             </button>
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-foreground truncate max-w-[40vw]">{getActiveSessionTitle()}</h3>
-              <p className="text-[9px] text-muted font-medium uppercase mt-0.5 tracking-wider">Your workspace</p>
-            </div>
+            {editingTitle !== null ? (
+              <form onSubmit={renameSession} className="flex min-w-0 items-center gap-1">
+                <input
+                  autoFocus
+                  aria-label="Chat title"
+                  value={editingTitle}
+                  maxLength={120}
+                  disabled={isRenaming}
+                  onChange={(event) => setEditingTitle(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && !isRenaming) setEditingTitle(null);
+                  }}
+                  className="w-48 min-w-0 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-sm focus-visible:outline-accent"
+                />
+                <button type="submit" disabled={isRenaming || !editingTitle.trim()} aria-label="Save title" className="rounded-md p-1.5 hover:bg-surface-2 disabled:opacity-50">
+                  <Check size={16} />
+                </button>
+                <button type="button" disabled={isRenaming} onClick={() => setEditingTitle(null)} aria-label="Cancel rename" className="rounded-md p-1.5 hover:bg-surface-2">
+                  <X size={16} />
+                </button>
+              </form>
+            ) : (
+              <div className="flex min-w-0 items-center gap-1">
+                <h1 className="truncate text-sm font-semibold">{getActiveSessionTitle()}</h1>
+                {currentSessionId && (
+                  <button disabled={busy} type="button" onClick={() => setEditingTitle(getActiveSessionTitle())} aria-label="Rename chat" title="Rename chat" className="rounded-md p-1.5 text-muted hover:bg-surface-2 hover:text-foreground disabled:opacity-50">
+                    <Pencil size={14} />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
             {currentSessionId && (
               <button
+                disabled={busy}
                 onClick={() => {
+                  setEditingTitle(null);
                   setCurrentSessionId(null);
                   setMessages([]);
+                  setIsLoadingMessages(false);
                 }}
                 className="hidden sm:inline-flex text-[10px] px-2.5 py-1.5 rounded-lg bg-surface-2 hover:bg-surface border border-border-subtle text-muted hover:text-foreground hover:border-accent/30 transition-all cursor-pointer"
               >
@@ -487,7 +551,12 @@ export default function ChatInterface() {
             {storageMessage}
           </p>
         )}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+        <div
+          className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6"
+          onScroll={({ currentTarget: feed }) => {
+            followMessages.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+          }}
+        >
           {isLoadingMessages ? (
             <div className="h-full flex items-center justify-center flex-col gap-2">
               <div className="w-5 h-5 border-2 border-accent border-t-transparent rounded-full animate-spin" />
@@ -541,16 +610,19 @@ export default function ChatInterface() {
           ) : (
             <div className="flex flex-col gap-4 max-w-3xl mx-auto w-full">
               {messages.map((msg, i) => (
-                <div
+                <motion.div
                   key={i}
-                  className={`p-4 rounded-2xl max-w-[85%] ${
+                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18 }}
+                  className={`min-w-0 rounded-2xl px-4 py-3 ${
                     msg.role === "user"
-                      ? "bg-accent text-accent-foreground self-end ml-12 rounded-tr-none shadow-[0_10px_24px_rgba(124,108,240,0.22)]"
-                      : "bg-surface text-foreground self-start mr-12 rounded-tl-none border border-border-subtle shadow-[var(--shadow-soft)]"
+                      ? "ml-6 max-w-[85%] self-end bg-accent-soft text-foreground"
+                      : "w-full self-start border border-border-subtle bg-surface text-foreground sm:px-5"
                   }`}
                 >
                   {msg.role === "user" ? (
-                    <p className="text-xs whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                    <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">{msg.content}</p>
                   ) : (
                     <div className="relative">
                       {!isStreaming &&
@@ -577,7 +649,7 @@ export default function ChatInterface() {
                       )}
                     </div>
                   )}
-                </div>
+                </motion.div>
               ))}
               <div ref={messagesEndRef} />
             </div>
@@ -585,28 +657,33 @@ export default function ChatInterface() {
         </div>
 
         {/* Input Form */}
-        <div className="p-4 border-t border-border-subtle flex-shrink-0">
-          <div className="flex gap-2 max-w-3xl mx-auto w-full">
-            <input
-              type="text"
+        <div className="shrink-0 border-t border-border-subtle bg-surface/70 p-3 sm:p-4">
+          {(isLoading || isStreaming) && (
+            <p role="status" className="mx-auto mb-2 max-w-3xl px-2 text-xs text-muted">
+              {isLoading ? "Preparing your answer…" : "Receiving your answer…"}
+            </p>
+          )}
+          <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-border-subtle bg-surface p-2 focus-within:border-accent/60">
+            <textarea
+              aria-label="Ask about your sources"
+              rows={2}
+              maxLength={8000}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Ask a question about your sources..."
-              className="flex-1 px-4 py-3 bg-surface border border-border-subtle rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/40 focus:border-accent text-sm text-foreground placeholder-muted transition-all"
-              disabled={isLoading || isStreaming || isLoadingMessages}
+              className="min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-sm text-foreground placeholder-muted outline-none"
             />
             <button
               onClick={() => sendMessage()}
-              disabled={isLoading || isStreaming || isLoadingMessages || !question.trim()}
+              aria-label="Send message"
+              disabled={busy || isLoadingMessages || !question.trim()}
               className="px-5 py-3 bg-accent hover:bg-accent-strong disabled:bg-surface-2 text-accent-foreground disabled:text-muted rounded-xl font-medium shadow-[0_10px_24px_rgba(124,108,240,0.22)] disabled:shadow-none disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
             >
               {isLoading || isStreaming ? (
                 <div className="w-4 h-4 border-2 border-accent-foreground border-t-transparent rounded-full animate-spin" />
               ) : (
-                <svg className="w-4 h-4 transform rotate-90" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                </svg>
+                <ArrowUp size={17} />
               )}
             </button>
           </div>
@@ -628,6 +705,7 @@ export default function ChatInterface() {
           ${isSourcesOpen ? "translate-x-0" : "translate-x-full"}
         `}
         aria-hidden={!isSourcesOpen}
+        inert={!isSourcesOpen}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-subtle flex-shrink-0">
           <div className="flex items-center gap-2.5">

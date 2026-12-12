@@ -1,4 +1,5 @@
 import os
+import json
 import asyncio
 import time
 from typing import Annotated, Optional, List
@@ -13,7 +14,7 @@ load_app_env()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import httpx
-from fastapi import FastAPI, UploadFile, BackgroundTasks, Depends, HTTPException
+from fastapi import FastAPI, UploadFile, BackgroundTasks, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, PlainTextResponse
 
 from pydantic import BaseModel, Field, StringConstraints
@@ -28,6 +29,7 @@ from app.vectorstore.supabase_client import (
     create_chat_session,
     list_chat_sessions,
     list_chat_messages,
+    rename_chat_session,
     requires_durable_chat,
 )
 
@@ -78,7 +80,11 @@ class ChatRequest(BaseModel):
 
 
 @app.post("/chat")
-async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
+async def chat(
+    request: ChatRequest,
+    user_id: str = Depends(get_current_user),
+    accept: Annotated[str, Header()] = "",
+):
     from app.logging_utils import get_logger
 
     session_id = str(request.session_id) if request.session_id is not None else None
@@ -120,6 +126,22 @@ async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
         ):
             yield token
 
+    if "application/x-ndjson" in accept:
+        async def chat_events():
+            try:
+                async for token in event_generator():
+                    yield json.dumps({"type": "delta", "text": token}) + "\n"
+            except ChatStorageUnavailable:
+                yield json.dumps({"type": "error", "text": CHAT_STORAGE_UNAVAILABLE}) + "\n"
+                return
+            yield '{"type":"done"}\n'
+
+        return StreamingResponse(
+            chat_events(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
     if durable:
         # A response becomes successful only after the whole turn is committed.
         return PlainTextResponse("".join([token async for token in event_generator()]))
@@ -145,6 +167,20 @@ class CreateSessionRequest(BaseModel):
 async def create_session(request: CreateSessionRequest, user_id: str = Depends(get_current_user)):
     """Create a new chat session for the authenticated user."""
     return await create_chat_session(user_id, request.title, request.filename)
+
+
+class RenameSessionRequest(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+@app.patch("/chat/sessions/{session_id}")
+async def rename_session(
+    session_id: UUID, request: RenameSessionRequest, user_id: str = Depends(get_current_user),
+):
+    session = await rename_chat_session(str(session_id), user_id, request.title)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found.")
+    return session
 
 
 @app.delete("/upload/files/{filename}")

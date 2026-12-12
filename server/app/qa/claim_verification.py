@@ -162,4 +162,8 @@ async def verify_claim_stream(tokens, question, chunks, *, comparison=False):
             paragraphs.append(
                 "The sources disagree, and it is unclear which version applies. " + " ".join(citations)
             )
-    yield "\n\n".join(paragraphs) or NO_SUPPORTED_ANSWER
+    if not paragraphs:
+        yield NO_SUPPORTED_ANSWER
+        return
+    for index, paragraph in enumerate(paragraphs):
+        yield paragraph if index == 0 else f"\n\n{paragraph}"

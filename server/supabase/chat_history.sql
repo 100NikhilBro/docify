@@ -44,5 +44,6 @@ alter table public.chat_messages enable row level security;
 
 revoke all on public.user_documents, public.chat_sessions, public.chat_messages from public, anon, authenticated;
 grant select, insert, delete on public.user_documents, public.chat_sessions, public.chat_messages to service_role;
+grant update (title) on public.chat_sessions to service_role;
 
 commit;
