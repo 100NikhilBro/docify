@@ -14,6 +14,7 @@ import httpx
 
 from app.api.paths import resolve_under_user_dir, sanitize_filename
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock
+from app.ingestion.cache import remember_indexed_document
 from app.vectorstore import supabase_client
 
 MAX_ARCHIVE_BYTES = 50_000_000
@@ -200,6 +201,13 @@ def hydrate(data_dir, user_id):
                                         raise ValueError("Document archive is too large")
                             bundle.seek(0)
                             _restore(data_dir, user_id, filename, bundle)
+                            paths = _paths(data_dir, user_id, filename)
+                            try:
+                                remember_indexed_document(
+                                    data_dir, user_id, filename, paths["original"], paths["chunks.json"],
+                                )
+                            except OSError as error:
+                                print(f"[cache] Could not register restored document: {error}")
                     if len(objects) < 100:
                         break
                     offset += len(objects)

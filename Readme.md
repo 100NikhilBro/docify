@@ -29,6 +29,8 @@ The homepage also has an interactive **Notes demo** showing how to save an answe
 ```text
 PDF / DOCX / PPTX / YouTube
              ↓
+     File reuse check for uploads
+             ↓
       Content Extraction
              ↓
            Chunking
@@ -39,6 +41,12 @@ PDF / DOCX / PPTX / YouTube
              ↓
       BM25 Index Reload
 ```
+
+### Reuse identical uploads
+
+Docify splits uploaded files into 1 MiB blocks and combines their ordered SHA-256 hashes into a Merkle root. When the same account uploads the same bytes again, even under another filename, Docify reuses the existing source if its parsed artifacts and all Qdrant vectors for that revision are present. The upload returns the original source name and skips parsing, rendering, and embedding.
+
+An identical upload already in progress returns the existing job. Supabase Storage restoration rebuilds the local Merkle lookup after a backend restart. A changed file or a missing vector revision goes through regular indexing. Reuse is scoped to the signed-in account and works on exact bytes. It does not incrementally index edited files.
 
 ### Query Pipeline
 

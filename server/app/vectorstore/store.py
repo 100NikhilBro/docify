@@ -6,6 +6,7 @@ from qdrant_client.models import (
     PayloadSchemaType,
     Filter,
     FieldCondition,
+    HasIdCondition,
     MatchValue,
 )
 
@@ -76,8 +77,8 @@ def create_collection(vector_size: int):
     print(f"Qdrant collection '{COLLECTION_NAME}' created with Distance.DOT")
 
 
-def has_vectors_for_file(user_id: str, source_file: str) -> bool:
-    """Return True if at least one point exists for this user + source file."""
+def has_vectors_for_file(user_id: str, source_file: str, expected_ids=None) -> bool:
+    """Check tenant-scoped vector presence, or all points of a known revision."""
     if not source_file:
         return False
     try:
@@ -85,19 +86,20 @@ def has_vectors_for_file(user_id: str, source_file: str) -> bool:
         if not any(c.name == COLLECTION_NAME for c in collections):
             return False
 
+        conditions = [
+            FieldCondition(key="user_id", match=MatchValue(value=user_id)),
+            FieldCondition(key="source_file", match=MatchValue(value=source_file)),
+        ]
+        if expected_ids is not None:
+            if not expected_ids:
+                return False
+            conditions.append(HasIdCondition(has_id=expected_ids))
         result = client.count(
             collection_name=COLLECTION_NAME,
-            count_filter=Filter(
-                must=[
-                    FieldCondition(key="user_id", match=MatchValue(value=user_id)),
-                    FieldCondition(
-                        key="source_file", match=MatchValue(value=source_file)
-                    ),
-                ]
-            ),
+            count_filter=Filter(must=conditions),
             exact=True,
         )
-        return (result.count or 0) > 0
+        return result.count == len(expected_ids) if expected_ids is not None else (result.count or 0) > 0
     except Exception as e:
         print(f"[store] has_vectors_for_file failed: {e}")
         return False

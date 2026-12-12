@@ -86,6 +86,23 @@ class TestPrivateStorage(unittest.TestCase):
         storage.hydrate(base, "one")
         self.assertFalse(storage._paths(base, "one", "alpha.pdf")["original"].exists())
 
+    def test_upload_reuses_restored_document_after_restart(self):
+        self.save("one", "alpha.pdf", "alpha evidence")
+        base = self.root / "restarted"
+        with (
+            patch.object(server, "BASE_DIR", str(base)),
+            patch.object(upload, "BASE_DIR", str(base)),
+            patch("app.vectorstore.store.has_vectors_for_file", return_value=True) as vectors,
+            patch.object(upload, "process_pdf_pipeline") as pipeline,
+            TestClient(server.app) as client,
+        ):
+            response = client.post("/upload", headers={"Authorization": "Bearer mock_one"},
+                files={"file": ("copy.pdf", b"alpha evidence", "application/pdf")})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["filename"], "alpha.pdf")
+            vectors.assert_called_once_with("one", "alpha.pdf", expected_ids=["fixture"])
+            pipeline.assert_not_called()
+
     def test_provider_outage_fails_closed_and_can_retry(self):
         self.save("one", "alpha.pdf", "alpha evidence")
         self.unavailable = True

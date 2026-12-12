@@ -978,10 +978,9 @@ from fastapi.responses import JSONResponse
 
 from app.ingestion.cache import (
     compute_bytes_hash,
-    is_cached,
-    get_cached_entry,
-    set_cached_entry,
-    mark_indexed,
+    find_cached_document,
+    fingerprint_bytes,
+    remember_indexed_document,
 )
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock, legacy_parsed_artifact, pending_artifact
 from app.ingestion import private_storage
@@ -1313,10 +1312,6 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
 
         print(f"[{job_id}] Saved chunks to {output_path}")
 
-        # Cache the parsed result
-        if pdf_hash:
-            set_cached_entry(pdf_hash, filename, output_path, user_id=user_id)
-
         # -------------------------
         # Step 6: Index Chunks
         # -------------------------
@@ -1357,11 +1352,12 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
         except Exception as db_err:
             print(f"Failed to sync uploaded file to Supabase: {db_err}")
 
-        if pdf_hash:
-            mark_indexed(pdf_hash, user_id=user_id)
-
         if not os.path.isfile(pdf_path):
             raise FileNotFoundError("The source was deleted during indexing.")
+        try:
+            remember_indexed_document(Path(BASE_DIR, "data"), user_id, filename, pdf_path, output_path)
+        except OSError as cache_error:
+            print(f"[{job_id}] Could not update the document reuse manifest: {cache_error}")
         pending.unlink()
         from app.retrieval.bm25_index import reload_index
         try:
@@ -1381,68 +1377,72 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
         print(f"[{job_id}] Failed: {e}")
 
 
+_upload_locks = tuple(threading.Lock() for _ in range(64))
+_pending_uploads: dict[tuple[str, str], str] = {}
+
+
+def _upload_lock(key):
+    return _upload_locks[hash(key) % len(_upload_locks)]
+
+
+def _process_queued_upload(filename, job_id, user_id, pdf_hash, key):
+    try:
+        process_pdf_pipeline(filename, job_id, user_id, pdf_hash)
+    finally:
+        with _upload_lock(key):
+            if _pending_uploads.get(key) == job_id:
+                _pending_uploads.pop(key, None)
+
+
+def _accept_file_upload(filename, contents, background_tasks, user_id):
+    data_dir = Path(BASE_DIR, "data")
+    pdf_hash, merkle_root = fingerprint_bytes(contents)
+    key = (user_id, merkle_root)
+    with _upload_lock(key):
+        active_id = _pending_uploads.get(key)
+        active = _get_job(active_id) if active_id else None
+        if active and active.status in (JobStatus.PENDING, JobStatus.PROCESSING):
+            marker = pending_artifact(data_dir / "parsed" / user_id, active.filename)
+            try:
+                same_revision = marker.read_text(encoding="utf-8") == active.job_id
+            except OSError:
+                same_revision = False
+            if same_revision:
+                return JSONResponse(status_code=202, content={
+                    "message": "Identical document is already being indexed.",
+                    "job_id": active.job_id, "filename": active.filename, "status": active.status.value,
+                })
+
+        cached_filename = find_cached_document(data_dir, user_id, pdf_hash, merkle_root)
+        if cached_filename is not None:
+            return JSONResponse(status_code=200, content={
+                "message": "Identical document already indexed. Reusing the existing source.",
+                "filename": cached_filename, "status": "cached",
+            })
+
+        job_id = str(uuid.uuid4())
+        _save_source(filename, contents, user_id, job_id)
+        job = Job(job_id=job_id, filename=filename, user_id=user_id)
+        _register_job(job)
+        _pending_uploads[key] = job_id
+        background_tasks.add_task(_process_queued_upload, filename, job_id, user_id, pdf_hash, key)
+        return JSONResponse(status_code=202, content={
+            "message": "File uploaded successfully, processing started",
+            "job_id": job_id, "filename": filename, "status": job.status.value,
+        })
+
+
 async def upload_pdf(
     file: UploadFile,
     background_tasks: BackgroundTasks,
-    user_id: str = "default_tenant"
+    user_id: str = "default_tenant",
 ) -> JSONResponse:
-    validate_file(file)
-
-    contents = await validate_file_size(file)
-
-    pdf_hash = compute_bytes_hash(contents)
-
-    if is_cached(pdf_hash, user_id=user_id):
-        entry = get_cached_entry(pdf_hash, user_id=user_id) or {}
-        cached_filename = entry.get("filename") or file.filename
-
-        # Ensure BM25 is warm after process restart
-        try:
-            from app.retrieval.bm25_index import reload_index
-            reload_index(user_id=user_id)
-        except Exception as bm25_err:
-            print(f"Failed to reload BM25 for cached file: {bm25_err}")
-
-        # If cache exists, make sure it is also synced to Supabase
-        try:
-            from app.vectorstore.supabase_client import insert_document_sync
-            insert_document_sync(
-                user_id,
-                cached_filename,
-                entry.get("parsed_path", ""),
-                pdf_hash,
-            )
-        except Exception as db_err:
-            print(f"Failed to sync cached file to Supabase: {db_err}")
-
-        return JSONResponse(
-            status_code=200,
-            content={
-                "message": "File already processed (cached)",
-                "filename": cached_filename,
-                "parsed_path": entry.get("parsed_path"),
-                "status": "cached",
-            }
-        )
-
     from app.api.paths import sanitize_filename
+
+    validate_file(file)
+    contents = await validate_file_size(file)
     filename = sanitize_filename(file.filename)
-    job_id = str(uuid.uuid4())
-    await asyncio.to_thread(_save_source, filename, contents, user_id, job_id)
-    job = Job(job_id=job_id, filename=filename, user_id=user_id)
-    _register_job(job)
-
-    background_tasks.add_task(process_pdf_pipeline, filename, job_id, user_id, pdf_hash)
-
-    return JSONResponse(
-        status_code=202,
-        content={
-            "message": "File uploaded successfully, processing started",
-            "job_id": job_id,
-            "filename": filename,
-            "status": job.status.value
-        }
-    )
+    return await asyncio.to_thread(_accept_file_upload, filename, contents, background_tasks, user_id)
 
 
 def get_job_status(job_id: str, user_id: str = "default_tenant") -> JSONResponse:
