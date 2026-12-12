@@ -1,5 +1,14 @@
 begin;
 
+create table if not exists public.user_documents (
+    id uuid primary key default gen_random_uuid(),
+    user_id text not null,
+    filename text not null,
+    parsed_path text not null,
+    pdf_hash text not null,
+    created_at timestamptz not null default now()
+);
+
 create table if not exists public.chat_sessions (
     id uuid primary key default gen_random_uuid(),
     user_id text not null,
@@ -26,9 +35,14 @@ create index if not exists chat_sessions_owner_created_idx
 create index if not exists chat_messages_session_owner_created_idx
     on public.chat_messages (session_id, user_id, created_at);
 
+create index if not exists user_documents_owner_filename_idx
+    on public.user_documents (user_id, filename);
+
+alter table public.user_documents enable row level security;
 alter table public.chat_sessions enable row level security;
 alter table public.chat_messages enable row level security;
 
-grant select, insert, delete on public.chat_sessions, public.chat_messages to service_role;
+revoke all on public.user_documents, public.chat_sessions, public.chat_messages from public, anon, authenticated;
+grant select, insert, delete on public.user_documents, public.chat_sessions, public.chat_messages to service_role;
 
 commit;

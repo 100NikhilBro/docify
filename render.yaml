@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: docify-staging-api
+    runtime: docker
+    plan: free
+    rootDir: server
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "7860"
+      - key: NODE_ENV
+        value: production
+      - key: ALLOW_MOCK_AUTH
+        value: "false"
+      - key: SUPABASE_URL
+        value: https://tnlfxibzbkjxhtqquuiq.supabase.co
+      - key: SUPABASE_DOCUMENT_BUCKET
+        value: docify-staging-documents
+      - key: DOCIFY_QDRANT_COLLECTION
+        value: docify_staging
+      - key: SUPABASE_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: CLERK_JWKS_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+  - type: web
+    name: docify-staging-web
+    runtime: node
+    plan: free
+    rootDir: web
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    envVars:
+      - key: NODE_VERSION
+        value: "24.14.0"
+      - key: NEXT_PUBLIC_BASE_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false

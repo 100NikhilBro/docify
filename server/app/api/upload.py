@@ -984,6 +984,7 @@ from app.ingestion.cache import (
     mark_indexed,
 )
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock, legacy_parsed_artifact, pending_artifact
+from app.ingestion import private_storage
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1323,6 +1324,7 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
 
         index_single_file(output_path, user_id=user_id, reload_keywords=False)
         print(f"[{job_id}] Indexed chunks to vector store")
+        private_storage.publish(Path(BASE_DIR, "data"), user_id, filename)
 
         # ── Launch metadata generation in background (non-blocking) ──
         from app.agent.metadata_generator import generate_and_save_metadata
@@ -1469,7 +1471,7 @@ def get_all_jobs(user_id: str = "default_tenant") -> JSONResponse:
 async def list_uploaded_files(user_id: str = "default_tenant") -> JSONResponse:
     """List uploaded files from database or local directory fallback."""
     from app.vectorstore.supabase_client import is_supabase_configured, list_documents
-    if is_supabase_configured() and user_id != "default_tenant":
+    if not private_storage.enabled() and is_supabase_configured() and user_id != "default_tenant":
         docs = await list_documents(user_id)
         files = [d["filename"] for d in docs]
         return JSONResponse(content={"files": files})
@@ -1478,7 +1480,8 @@ async def list_uploaded_files(user_id: str = "default_tenant") -> JSONResponse:
     os.makedirs(user_input_dir, exist_ok=True)
     files = [
         f for f in os.listdir(user_input_dir)
-        if f.endswith(".pdf") or f.endswith(".txt") or f.endswith(".docx") or f.endswith(".pptx")
+        if f.endswith((".pdf", ".txt", ".docx", ".pptx"))
+        and (not private_storage.enabled() or not pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), f).is_file())
     ]
     return JSONResponse(content={"files": files})
 
@@ -1525,6 +1528,7 @@ async def _delete_document_resources(filename: str, user_id: str) -> JSONRespons
         os.path.join(BASE_DIR, "data", "metadata"), user_id, ARTIFACT_NAMESPACE, filename=f"{filename}.json"
     )
 
+    private_storage.delete(user_id, filename)
     failures = []
     try:
         if os.path.exists(user_input_path):

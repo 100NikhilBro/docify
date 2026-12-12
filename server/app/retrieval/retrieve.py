@@ -4,7 +4,7 @@ import anyio
 import time
 from app.embeddings.embedder import get_embedding, get_embedding_async
 
-from app.vectorstore.qdrant_client import client
+from app.vectorstore.qdrant_client import COLLECTION_NAME, client
 
 from app.retrieval.reranker import rerank_chunks, rerank_chunks_async
 from app.retrieval.bm25_index import bm25_search
@@ -12,9 +12,6 @@ from app.retrieval.parent_retrieval import expand_parent_context, resolve_retrie
 from app.logging_utils import get_logger, log_exception
 
 logger = get_logger("docify.retrieve")
-
-COLLECTION_NAME = "pdf_rag"
-
 
 def _merge_available_results(vector_results, keyword_results, user_id, selected_files):
     """Use surviving evidence and preserve outages when neither branch has hits."""

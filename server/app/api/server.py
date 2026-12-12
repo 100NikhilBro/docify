@@ -1,4 +1,5 @@
 import os
+import asyncio
 import time
 from typing import Annotated, Optional, List
 from pathlib import Path
@@ -40,6 +41,7 @@ from app.api.upload import (
 )
 from app.api.paths import sanitize_filename, resolve_under_user_dir
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, parsed_artifact, pending_artifact
+from app.ingestion import private_storage
 
 
 class YouTubeRequest(BaseModel):
@@ -50,6 +52,15 @@ class YouTubeRequest(BaseModel):
 START_TIME = time.time()
 
 app = FastAPI(title="Docify API", version="1.0.0")
+
+async def restore_documents(user_id: str):
+    if private_storage.enabled():
+        await asyncio.to_thread(private_storage.hydrate, Path(BASE_DIR, "data"), user_id)
+
+
+@app.exception_handler(private_storage.DocumentStorageUnavailable)
+async def document_storage_unavailable(_request, _error):
+    return JSONResponse(status_code=503, content={"detail": "Document storage is temporarily unavailable. Please try again."})
 
 
 @app.exception_handler(ChatStorageUnavailable)
@@ -108,6 +119,7 @@ async def chat(request: ChatRequest, user_id: str = Depends(get_current_user)):
     if session_id is not None:
         await require_owned_session(session_id, user_id)
 
+    await restore_documents(user_id)
     selected_files = list(dict.fromkeys(request.selected_files or []))
     sources_dir = Path(BASE_DIR, "data", "cleaned_pdfs").resolve()
     root = (sources_dir / user_id).resolve()
@@ -169,6 +181,7 @@ async def create_session(request: CreateSessionRequest, user_id: str = Depends(g
 @app.delete("/upload/files/{filename}")
 async def delete_file(filename: str, user_id: str = Depends(get_current_user)):
     """Delete an uploaded PDF file and all its dependencies from the workspace."""
+    await restore_documents(user_id)
     return await delete_uploaded_file(filename, user_id)
 
 
@@ -200,6 +213,7 @@ async def upload(
     The file will be saved to data/cleaned_pdfs/{user_id}/ and processed
     through the complete pipeline (parse → chunk → index).
     """
+    await restore_documents(user_id)
     return await upload_pdf(file, background_tasks, user_id=user_id)
 
 
@@ -212,12 +226,14 @@ async def upload_youtube(
     """
     Ingest a YouTube video transcript.
     """
+    await restore_documents(user_id)
     return await upload_youtube_url(request.url, background_tasks, user_id=user_id)
 
 
 @app.get("/upload/files")
 async def list_files(user_id: str = Depends(get_current_user)):
     """List all indexed PDF files for the authenticated user."""
+    await restore_documents(user_id)
     return await list_uploaded_files(user_id=user_id)
 
 
@@ -266,6 +282,7 @@ def _page_render_dir(filename: str, user_id: str):
 async def get_page_preview(filename: str, page: int, user_id: str = Depends(get_current_user)):
     """Serve a pre-rendered PNG thumbnail for a specific page of an uploaded PDF."""
     safe_filename = sanitize_filename(filename)
+    await restore_documents(user_id)
     page_render_dir = _page_render_dir(safe_filename, user_id)
     if page_render_dir:
         image_path = resolve_under_user_dir(page_render_dir, filename=f"page_{page}.png")
@@ -279,12 +296,16 @@ async def get_page_preview(filename: str, page: int, user_id: str = Depends(get_
 async def get_pdf_file(filename: str, user_id: str = Depends(get_current_user)):
     """Serve the raw file bytes for in-browser rendering (e.g. PDF.js or text files)."""
     safe_filename = sanitize_filename(filename)
+    await restore_documents(user_id)
     pdf_path = resolve_under_user_dir(
         os.path.join(BASE_DIR, "data", "cleaned_pdfs"),
         user_id,
         filename=safe_filename,
     )
-    if os.path.exists(pdf_path):
+    if os.path.exists(pdf_path) and (
+        not private_storage.enabled()
+        or not pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), safe_filename).is_file()
+    ):
         ext = os.path.splitext(safe_filename)[1].lower()
         media_type = "text/plain" if ext == ".txt" else "application/pdf"
         return FileResponse(
@@ -299,6 +320,7 @@ async def get_pdf_file(filename: str, user_id: str = Depends(get_current_user)):
 async def get_file_info(filename: str, user_id: str = Depends(get_current_user)):
     """Get metadata about an uploaded PDF, including total page count from pre-renders."""
     safe_filename = sanitize_filename(filename)
+    await restore_documents(user_id)
     page_render_dir = _page_render_dir(safe_filename, user_id)
 
     total_pages = 0

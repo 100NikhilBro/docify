@@ -1,5 +1,13 @@
 # Query regression tests
 
+## Staging with an ephemeral filesystem
+
+Apply [the private Storage and Realtime migration](supabase/staging_storage_realtime.sql) to the staging Supabase project. Configure the backend with `SUPABASE_DOCUMENT_BUCKET=docify-staging-documents` and the same server-only `SUPABASE_URL` and `SUPABASE_KEY` used for chat. This mode assumes one backend instance and a separate durable Qdrant collection or cluster.
+
+Completed uploads are stored as private bundles containing the source, parsed chunks, and referenced preview images. On the first authenticated file or chat request for each tenant after startup, the backend restores that tenant's completed uploads to local cache. A failed upload is not marked complete. Uploads whose bundles exceed 50 MB are rejected by the indexing job. In-progress background jobs are not resumed on restart.
+
+The migration adds chat tables to the Supabase Realtime publication while keeping public and authenticated direct table access revoked. Docify has no browser Realtime subscription. Browser delivery requires a separate authorization design that validates the Clerk session and delivers only that tenant's events.
+
 ## Production chat storage
 
 Set `NODE_ENV=production`, `ALLOW_MOCK_AUTH=false`, `SUPABASE_URL` and a server-only `SUPABASE_KEY`. The backend Dockerfile defaults to production. Use the Supabase secret key or a legacy service-role JWT. Keep application auth and tenant checks enabled.

@@ -9,10 +9,7 @@ from qdrant_client.models import (
     MatchValue,
 )
 
-from app.vectorstore.qdrant_client import client
-
-
-COLLECTION_NAME = "pdf_rag"
+from app.vectorstore.qdrant_client import COLLECTION_NAME, client
 
 
 def _ensure_payload_indexes():

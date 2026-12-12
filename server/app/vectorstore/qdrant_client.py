@@ -7,6 +7,7 @@ load_app_env()
 
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
+COLLECTION_NAME = os.getenv("DOCIFY_QDRANT_COLLECTION", "").strip() or "pdf_rag"
 
 # cloud_inference is only for Qdrant-hosted model inference on Document inputs.
 # Docify upserts/searchs numeric vectors from Gemini, so keep this False.
