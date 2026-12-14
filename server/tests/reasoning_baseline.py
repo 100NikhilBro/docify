@@ -25,6 +25,7 @@ from app.api import server
 from app.embeddings.embedder import get_embeddings_batch
 from app.memory import memory
 from app.qa import query_rewriter, stream_ask
+from app.qa.citations import chunk_references
 from app.retrieval import bm25_index, parent_retrieval, reranker, retrieve
 from app.vectorstore import supabase_client
 
@@ -171,8 +172,28 @@ def measure(output, names, interval=0):
             (supabase_client, {"SUPABASE_URL": None, "SUPABASE_KEY": None, "_local_sessions": [], "_local_messages": []}),
         ):
             stack.enter_context(patch.multiple(module, **values))
-        stack.enter_context(patch.dict(os.environ, {"NODE_ENV": "test", "ALLOW_MOCK_AUTH": "true"}))
+        stack.enter_context(patch.dict(os.environ, {
+            "NODE_ENV": "test", "ALLOW_MOCK_AUTH": "true",
+            "SUPABASE_DOCUMENT_BUCKET": "", "DOCIFY_LANGFUSE_ENABLED": "false",
+        }))
         counts = {}
+        evidence_pages = set()
+        verification_seen = False
+        verify = claim_verification.verify_claim_stream
+
+        async def capture_evidence(tokens, question, chunks, **kwargs):
+            nonlocal verification_seen
+            verification_seen = True
+            evidence_pages.update(
+                (filename, int(reference[5:]))
+                for filename, reference in chunk_references(chunks)
+                if isinstance(reference, str) and reference.startswith("page ")
+            )
+            async for fragment in verify(tokens, question, chunks, **kwargs):
+                yield fragment
+
+        for module in (stream_ask, handlers):
+            stack.enter_context(patch.object(module, "verify_claim_stream", capture_evidence))
         for module, label in ((router, "classify"), (query_rewriter, "rewrite"), (handlers, "specialized_generate")):
             instrument(stack, counts, module, "generate_answer_async", label)
         instrument(stack, counts, claim_verification, "generate_answer_async", "claim_verification")
@@ -223,6 +244,8 @@ def measure(output, names, interval=0):
             if case.history:
                 asyncio.run(supabase_client.insert_chat_message(session_id, TENANT, "assistant", case.history))
             counts.clear()
+            evidence_pages.clear()
+            verification_seen = False
             started = time.perf_counter()
             first = None
             parts = []
@@ -239,7 +262,8 @@ def measure(output, names, interval=0):
             answer = "".join(parts)
             result = {"case": asdict(case), **score(case, answer, status), "status": status,
                       "seconds": round(time.perf_counter() - started, 2), "first_text_seconds": None if first is None else round(first, 2),
-                      "calls": counts.copy(), "answer": answer}
+                      "calls": counts.copy(), "answer": answer,
+                      "verifier_evidence_pages": sorted(evidence_pages) if verification_seen else None}
             report.append(result)
             output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
             print(f"{case.name}: {result['outcome']} ({result['seconds']}s) {result['checks']}", flush=True)

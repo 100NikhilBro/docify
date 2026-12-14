@@ -14,10 +14,50 @@ from fastapi.testclient import TestClient
 
 from app import config_env
 from app.api import auth, server
+from app.qa import query_rewriter, stream_ask
 from app.vectorstore import supabase_client as sessions
 
 
 class TestSessionOwnership(unittest.TestCase):
+    def test_follow_up_rewrite_uses_only_the_selected_session_history(self):
+        with (
+            patch.dict(os.environ, {"NODE_ENV": "test", "ALLOW_MOCK_AUTH": "true"}),
+            patch.multiple(sessions, SUPABASE_URL=None, SUPABASE_KEY=None, _local_sessions=[], _local_messages=[]),
+            patch.object(stream_ask, "classify_query", new_callable=AsyncMock, return_value="retrieval"),
+            patch.object(stream_ask, "retrieve_per_file_async", new_callable=AsyncMock, return_value=[]) as retrieve,
+            patch.object(query_rewriter, "generate_answer_async", new_callable=AsyncMock) as rewrite,
+            TestClient(server.app) as client,
+        ):
+            headers = {"Authorization": "Bearer mock_owner"}
+            first_topic = "How many days does the Atlas warranty last?"
+            second_topic = "How many days does the Cedar warranty last?"
+            follow_up = "When does it start?"
+            for topic in (first_topic, second_topic):
+                created = client.post("/chat/sessions", headers=headers, json={"title": topic})
+                self.assertEqual(created.status_code, 200)
+                session_id = created.json()["id"]
+                initial = client.post("/chat", headers=headers, json={"session_id": session_id, "question": topic})
+                self.assertEqual(initial.status_code, 200)
+                rewrite.assert_not_awaited()
+                rewritten = f"When does the {'Atlas' if topic == first_topic else 'Cedar'} warranty start?"
+                rewrite.return_value = rewritten
+                response = client.post(
+                    "/chat", headers={**headers, "Accept": "application/x-ndjson"},
+                    json={"session_id": session_id, "question": follow_up},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.text.splitlines()[-1])["type"], "done")
+                rewrite.assert_awaited_once()
+                prompt = rewrite.await_args.args[0]
+                self.assertIn(topic, prompt)
+                self.assertIn(follow_up, prompt)
+                self.assertNotIn(second_topic if topic == first_topic else first_topic, prompt)
+                self.assertEqual(retrieve.await_args.args[0], rewritten)
+                history = client.get(f"/chat/sessions/{session_id}/messages", headers=headers)
+                self.assertEqual(history.status_code, 200)
+                self.assertEqual([row["content"] for row in history.json() if row["role"] == "user"], [topic, follow_up])
+                rewrite.reset_mock()
+
     def test_only_the_owner_can_read_and_append_to_a_session(self):
         calls = []
 

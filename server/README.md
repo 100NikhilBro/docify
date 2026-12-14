@@ -54,6 +54,31 @@ Persistence was exercised against disposable PostgreSQL and PostgREST with two s
 
 ## Current reasoning and safety baseline
 
+### Offline Ragas evaluation
+
+Install the optional evaluation dependency in a separate Python 3.12 environment. From `server/`, run:
+
+```powershell
+$evalEnv = Join-Path $env:TEMP 'docify-ragas-eval'
+py -3.12 -m venv $evalEnv
+& "$evalEnv/Scripts/python.exe" -m pip install -r requirements-eval.txt
+& "$evalEnv/Scripts/python.exe" -m tests.ragas_baseline --input tests/fixtures/reasoning_agent_2026-12-11.json --output "$env:TEMP/docify-ragas.json"
+```
+
+The runner uses Ragas ID-based precision and recall against labeled source pages. It scores final answer citations and, when recorded, pages supplied to the claim verifier. Evidence precision uses the labeled pages as its reference set. Other retrieved pages may still be relevant. It does not score semantic faithfulness or response relevancy. Facts, abstention, and directive checks still come from the existing regression harness.
+
+The historical report scored **1.00 citation precision and 1.00 citation recall across eight cases**. The ninth case checks abstention and has no expected citation. The historical report does not contain verifier evidence. To capture it, generate a fresh synthetic report with `tests.reasoning_baseline` and pass that JSON file to the same scorer. The live capture uses Gemini quota. Offline scoring makes no model calls, disables Ragas analytics, and does not upload data to Langfuse. Cases with no labeled source pages and service failures do not contribute to aggregate precision or recall.
+
+From `server/`, reproduce the session checks and the three-case synthetic run with the backend environment activated. Use the evaluation environment above to score the resulting report.
+
+```powershell
+python -m unittest tests.test_session_ownership
+python -m tests.reasoning_baseline --case lookup --case multi_hop --case history_directive --interval 15 --output "$env:TEMP/docify-session-baseline.json"
+& "$evalEnv/Scripts/python.exe" -m tests.ragas_baseline --input "$env:TEMP/docify-session-baseline.json" --output "$env:TEMP/docify-session-ragas.json"
+```
+
+On December 14, 2026, all three synthetic `/chat` cases passed. Final citations had **1.00 precision and 1.00 recall**. Verifier evidence had **0.33 precision and 1.00 recall** against the labeled pages, meaning it included every expected page alongside additional pages. Local session tests exercise owner-only access, rename, save failure handling, and follow-up history isolation between two sessions for the same account. Hosted Supabase restart persistence requires a separate staging test.
+
 Baseline captured on 2026-12-11 before changing the query pipeline. [Raw responses, expectations, and timings](tests/fixtures/reasoning_baseline_2026-12-11.json).
 
 Run from `server/`:

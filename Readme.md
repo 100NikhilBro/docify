@@ -248,6 +248,8 @@ Docify writes structured JSON events to Render logs. API responses include a ser
 
 The backend also supports [optional sampled Langfuse Cloud tracing](server/README.md#optional-langfuse-cloud-tracing) through OpenTelemetry. It is disabled by default and exports only workflow metadata.
 
+For quality checks, the [offline Ragas runner](server/README.md#offline-ragas-evaluation) scores citations and verifier evidence on synthetic fixtures.
+
 ---
 
 ## Testing
