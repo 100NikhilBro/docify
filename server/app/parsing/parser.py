@@ -7,6 +7,10 @@ from dotenv import load_dotenv
 
 from app.parsing.detector import detect_pdf_type, PDFType
 from app.parsing.pymupdf_parser import parse_with_pymupdf
+from app.logging_utils import get_logger, log_event
+
+logger = get_logger("docify.parse")
+
 
 load_dotenv()
 
@@ -30,7 +34,7 @@ def _llama_parse(pdf_path: str):
         api_key=os.getenv("LLAMA_CLOUD_API_KEY"),
         result_type=RESULT_TYPE,
         disable_ocr=disable_ocr,
-        verbose=True,
+        verbose=False,
     )
 
     file_extractor = {".pdf": parser}
@@ -44,15 +48,14 @@ def _llama_parse(pdf_path: str):
 
 def parse_pdf(pdf_path: str):
     pdf_type = detect_pdf_type(pdf_path)
-    basename = os.path.basename(pdf_path)
 
     if pdf_type == PDFType.SELECTABLE_TEXT:
-        print(f"[{basename}] Selectable text -> PyMuPDF (fast)")
+        log_event(logger, "parse.pdf_started", parser="pymupdf")
         result = parse_with_pymupdf(pdf_path)
-        print(f"[{basename}] PyMuPDF extracted {len(result)} pages")
+        log_event(logger, "parse.pdf_complete", parser="pymupdf", block_count=len(result))
         return result
 
-    print(f"[{basename}] {pdf_type} -> LlamaParse")
+    log_event(logger, "parse.pdf_started", parser="llamaparse", pdf_type=pdf_type)
     result = _llama_parse(pdf_path)
-    print(f"[{basename}] LlamaParse returned {len(result)} docs")
+    log_event(logger, "parse.pdf_complete", parser="llamaparse", block_count=len(result))
     return result

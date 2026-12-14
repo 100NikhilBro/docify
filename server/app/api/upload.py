@@ -966,6 +966,8 @@ import re
 import glob
 import tempfile
 import threading
+import time
+from contextvars import copy_context
 from pathlib import Path
 import yt_dlp
 import imageio_ffmpeg
@@ -984,6 +986,10 @@ from app.ingestion.cache import (
 )
 from app.ingestion.artifacts import ARTIFACT_NAMESPACE, document_lock, legacy_parsed_artifact, pending_artifact
 from app.ingestion import private_storage
+from app.logging_utils import get_logger, log_event, log_exception
+from app.tracing import mark_trace_error, trace_stage
+
+logger = get_logger("docify.upload")
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1148,7 +1154,8 @@ def _save_source(filename: str, contents: bytes, user_id: str, job_id: str) -> N
 def process_pdf_pipeline(filename: str, job_id: str, user_id: str, pdf_hash: Optional[str] = None) -> None:
     """Background task to process PDF through the pipeline."""
     with document_lock(user_id, filename):
-        _process_document_revision(filename, job_id, user_id, pdf_hash)
+        with trace_stage("upload.index"):
+            _process_document_revision(filename, job_id, user_id, pdf_hash)
 
 
 def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_hash: Optional[str]) -> None:
@@ -1167,12 +1174,16 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
     os.makedirs(user_image_dir, exist_ok=True)
     os.makedirs(user_page_render_dir, exist_ok=True)
 
+    started = time.perf_counter()
+    phase = "validate_revision"
     try:
         pending = pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename)
         if not pending.is_file() or pending.read_text(encoding="utf-8") != job_id:
             raise ValueError("Document processing was superseded by a newer upload or deletion.")
         job.status = JobStatus.PROCESSING
         _update_job(job)
+        log_event(logger, "upload.indexing_started", job_id=job_id)
+        phase = "extract"
 
         pdf_path = os.path.join(user_input_dir, filename)
 
@@ -1199,8 +1210,9 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
                 artifact_name
             )
 
-            image_map = extract_images_from_pdf(pdf_path, pdf_image_dir)
-            print(f"[{job_id}] Extracted {sum(len(v) for v in image_map.values())} images")
+            with trace_stage("upload.extract_images"):
+                image_map = extract_images_from_pdf(pdf_path, pdf_image_dir)
+            log_event(logger, "upload.images_extracted", job_id=job_id, image_count=sum(map(len, image_map.values())))
 
             # -------------------------
             # Step 2: Render Pages
@@ -1212,16 +1224,18 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
                 artifact_name
             )
 
-            page_render_map = render_pdf_pages(pdf_path, pdf_render_dir)
-            print(f"[{job_id}] Rendered {len(page_render_map)} pages")
+            with trace_stage("upload.render_pages"):
+                page_render_map = render_pdf_pages(pdf_path, pdf_render_dir)
+            log_event(logger, "upload.pages_rendered", job_id=job_id, page_count=len(page_render_map))
 
             # -------------------------
             # Step 3: Parse PDF
             # -------------------------
             from app.parsing.parser import parse_pdf
 
-            documents = parse_pdf(pdf_path)
-            print(f"[{job_id}] Parsed {len(documents)} document blocks")
+            with trace_stage("upload.parse_pdf"):
+                documents = parse_pdf(pdf_path)
+            log_event(logger, "upload.blocks_parsed", job_id=job_id, block_count=len(documents))
         else:
             # It's a text-based or office file
             image_map = {}
@@ -1285,6 +1299,7 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
         # -------------------------
         from app.ingestion.process_pdfs import build_chunks
 
+        phase = "build_chunks"
         chunks = build_chunks(
             documents,
             filename,
@@ -1310,16 +1325,20 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
         finally:
             Path(temporary_path).unlink(missing_ok=True)
 
-        print(f"[{job_id}] Saved chunks to {output_path}")
+        log_event(logger, "upload.chunks_saved", job_id=job_id, chunk_count=len(chunks))
 
         # -------------------------
         # Step 6: Index Chunks
         # -------------------------
         from app.ingestion.index_chunks import index_single_file
 
-        index_single_file(output_path, user_id=user_id, reload_keywords=False)
-        print(f"[{job_id}] Indexed chunks to vector store")
-        private_storage.publish(Path(BASE_DIR, "data"), user_id, filename)
+        phase = "vector_index"
+        with trace_stage("upload.write_index"):
+            index_single_file(output_path, user_id=user_id, reload_keywords=False)
+        log_event(logger, "upload.vectors_indexed", job_id=job_id, chunk_count=len(chunks))
+        phase = "publish"
+        with trace_stage("upload.publish"):
+            private_storage.publish(Path(BASE_DIR, "data"), user_id, filename)
 
         # ── Launch metadata generation in background (non-blocking) ──
         from app.agent.metadata_generator import generate_and_save_metadata
@@ -1332,15 +1351,15 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
                 loop.run_until_complete(
                     generate_and_save_metadata(bg_chunks, bg_filename, bg_user_id)
                 )
-                print(f"[{bg_job_id}] Metadata generation completed")
+                log_event(logger, "upload.metadata_complete", job_id=bg_job_id)
             except Exception as meta_err:
-                print(f"[{bg_job_id}] Metadata generation failed: {meta_err}")
+                log_exception(logger, "upload.metadata", meta_err, job_id=bg_job_id)
             finally:
                 loop.close()
 
         meta_thread = threading.Thread(
-            target=_run_metadata_bg,
-            args=(chunks, filename, user_id, job_id),
+            target=copy_context().run,
+            args=(_run_metadata_bg, chunks, filename, user_id, job_id),
             daemon=True,
         )
         meta_thread.start()
@@ -1350,31 +1369,33 @@ def _process_document_revision(filename: str, job_id: str, user_id: str, pdf_has
             from app.vectorstore.supabase_client import insert_document_sync
             insert_document_sync(user_id, filename, output_path, pdf_hash or "")
         except Exception as db_err:
-            print(f"Failed to sync uploaded file to Supabase: {db_err}")
+            log_exception(logger, "upload.metadata_sync", db_err, job_id=job_id)
 
         if not os.path.isfile(pdf_path):
             raise FileNotFoundError("The source was deleted during indexing.")
         try:
             remember_indexed_document(Path(BASE_DIR, "data"), user_id, filename, pdf_path, output_path)
         except OSError as cache_error:
-            print(f"[{job_id}] Could not update the document reuse manifest: {cache_error}")
+            log_exception(logger, "upload.reuse_manifest", cache_error, job_id=job_id)
         pending.unlink()
         from app.retrieval.bm25_index import reload_index
         try:
             reload_index(user_id)
         except Exception as error:
-            print(f"[{job_id}] Failed to reload BM25 after publication: {error}")
+            log_exception(logger, "upload.keyword_index", error, job_id=job_id)
 
         job.status = JobStatus.COMPLETED
         job.completed_at = datetime.utcnow()
         _update_job(job)
+        log_event(logger, "upload.indexing_complete", job_id=job_id, duration_ms=round((time.perf_counter() - started) * 1000, 2))
 
     except Exception as e:
         job.status = JobStatus.FAILED
         job.error = str(e)
         job.completed_at = datetime.utcnow()
         _update_job(job)
-        print(f"[{job_id}] Failed: {e}")
+        mark_trace_error()
+        log_exception(logger, "upload.indexing", e, job_id=job_id, phase=phase, duration_ms=round((time.perf_counter() - started) * 1000, 2))
 
 
 _upload_locks = tuple(threading.Lock() for _ in range(64))
@@ -1408,13 +1429,16 @@ def _accept_file_upload(filename, contents, background_tasks, user_id):
             except OSError:
                 same_revision = False
             if same_revision:
+                log_event(logger, "upload.joined_existing_job", job_id=active.job_id)
                 return JSONResponse(status_code=202, content={
                     "message": "Identical document is already being indexed.",
                     "job_id": active.job_id, "filename": active.filename, "status": active.status.value,
                 })
 
-        cached_filename = find_cached_document(data_dir, user_id, pdf_hash, merkle_root)
+        with trace_stage("upload.reuse_lookup"):
+            cached_filename = find_cached_document(data_dir, user_id, pdf_hash, merkle_root)
         if cached_filename is not None:
+            log_event(logger, "upload.reused_existing_index")
             return JSONResponse(status_code=200, content={
                 "message": "Identical document already indexed. Reusing the existing source.",
                 "filename": cached_filename, "status": "cached",
@@ -1424,6 +1448,7 @@ def _accept_file_upload(filename, contents, background_tasks, user_id):
         _save_source(filename, contents, user_id, job_id)
         job = Job(job_id=job_id, filename=filename, user_id=user_id)
         _register_job(job)
+        log_event(logger, "upload.queued", job_id=job_id, size_bytes=len(contents))
         _pending_uploads[key] = job_id
         background_tasks.add_task(_process_queued_upload, filename, job_id, user_id, pdf_hash, key)
         return JSONResponse(status_code=202, content={
@@ -1661,7 +1686,8 @@ def process_pasted_youtube_transcript(url: str, item_id: str, transcript: str, j
         job.error = "Could not save the transcript. Please try again."
         job.completed_at = datetime.utcnow()
         _update_job(job)
-        print(f"[{job_id}] Pasted transcript ingestion failed: {type(error).__name__}")
+        mark_trace_error()
+        log_exception(logger, "upload.transcript", error, job_id=job_id)
 
 
 def parse_vtt(vtt_path: str) -> str:
@@ -1815,10 +1841,8 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
                     if is_playlist or _youtube_access_blocked(subtitle_error):
                         raise
 
-                    print(
-                        f"[{job_id}] Subtitle processing failed; "
-                        f"falling back to audio transcription: {subtitle_error}"
-                    )
+                    log_event(logger, "upload.subtitle_fallback", job_id=job_id,
+                              error_type=type(subtitle_error).__name__)
                     needs_transcription = True
 
             if needs_transcription:
@@ -1923,7 +1947,8 @@ def process_youtube_pipeline(url: str, item_id: str, job_id: str, user_id: str, 
         )
         job.completed_at = datetime.utcnow()
         _update_job(job)
-        print(f"[{job_id}] YouTube pipeline failed: {e}")
+        mark_trace_error()
+        log_exception(logger, "upload.youtube", e, job_id=job_id)
 
 
 async def upload_youtube_url(

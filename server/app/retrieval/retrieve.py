@@ -9,7 +9,7 @@ from app.vectorstore.qdrant_client import COLLECTION_NAME, client
 from app.retrieval.reranker import rerank_chunks, rerank_chunks_async
 from app.retrieval.bm25_index import bm25_search
 from app.retrieval.parent_retrieval import expand_parent_context, resolve_retrieval_hits
-from app.logging_utils import get_logger, log_exception
+from app.logging_utils import get_logger, log_event, log_exception
 
 logger = get_logger("docify.retrieve")
 
@@ -88,13 +88,8 @@ def vector_search(
 
         chunks.append(payload)
 
-    logger.info(
-        "retrieve.qdrant hits=%s user=%s files=%s in %.2fs",
-        len(chunks),
-        user_id,
-        selected_files,
-        time.perf_counter() - t,
-    )
+    log_event(logger, "retrieve.qdrant", hit_count=len(chunks), selected_file_count=len(selected_files or []),
+              duration_ms=round((time.perf_counter() - t) * 1000, 2))
     return chunks
 
 
@@ -211,13 +206,8 @@ async def vector_search_async(
         payload["id"] = str(result.id)
         chunks.append(payload)
 
-    logger.info(
-        "retrieve.qdrant_async hits=%s user=%s files=%s in %.2fs",
-        len(chunks),
-        user_id,
-        selected_files,
-        time.perf_counter() - t,
-    )
+    log_event(logger, "retrieve.qdrant_async", hit_count=len(chunks), selected_file_count=len(selected_files or []),
+              duration_ms=round((time.perf_counter() - t) * 1000, 2))
     return chunks
 
 
@@ -387,10 +377,7 @@ async def retrieve_per_file_async(
         partial(expand_parent_context, selected, window_size=1, user_id=user_id)
     )
 
-    logger.info(
-        "retrieve.per_file selected=%s files=%s",
-        len(expanded_chunks),
-        selected_files,
-    )
+    log_event(logger, "retrieve.per_file", chunk_count=len(expanded_chunks),
+              selected_file_count=len(selected_files or []))
     return expanded_chunks
 

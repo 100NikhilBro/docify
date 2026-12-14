@@ -7,6 +7,11 @@ from app.vectorstore.store import (
     create_collection,
     store_chunks
 )
+from app.logging_utils import get_logger, log_event, log_exception
+from app.tracing import trace_stage
+
+logger = get_logger("docify.index")
+
 
 BATCH_SIZE = 100
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -103,7 +108,7 @@ def index_single_file(json_path: str, user_id: str = "default_tenant", *, reload
     with open(json_path, "r", encoding="utf-8") as f:
         chunks = json.load(f)
 
-    print(f"Indexing {len(chunks)} chunks from {json_path}")
+    log_event(logger, "index.started", chunk_count=len(chunks))
 
     # Extract title from the source file metadata or fallback to JSON filename
     title = chunks[0].get("source_file") if chunks else os.path.basename(json_path).replace(".json", ".pdf")
@@ -115,23 +120,25 @@ def index_single_file(json_path: str, user_id: str = "default_tenant", *, reload
     for i in range(0, len(texts), BATCH_SIZE):
         batch = texts[i:i + BATCH_SIZE]
         batch_num = i // BATCH_SIZE + 1
-        print(f"  Embedding batch {batch_num}/{total_batches} ({len(batch)} texts)")
+        log_event(logger, "index.embedding_batch", batch_number=batch_num, batch_count=total_batches, chunk_count=len(batch))
         try:
-            batch_embeddings = get_embeddings_batch(batch, title=title)
+            with trace_stage("upload.embed_batch"):
+                batch_embeddings = get_embeddings_batch(batch, title=title)
         except Exception as exc:
             raise RuntimeError("Gemini could not generate document embeddings.") from exc
         embeddings.extend(batch_embeddings)
 
     if embeddings:
         vector_size = len(embeddings[0])
-        print(f"  Generated {len(embeddings)} embeddings. Writing vectors to Qdrant.")
+        log_event(logger, "index.embeddings_ready", vector_count=len(embeddings))
         try:
-            create_collection(vector_size)
-            store_chunks(chunks, embeddings, user_id=user_id)
+            with trace_stage("upload.qdrant_write"):
+                create_collection(vector_size)
+                store_chunks(chunks, embeddings, user_id=user_id)
         except Exception as exc:
             raise RuntimeError("Qdrant could not store the document vectors.") from exc
 
-    print(f"Indexed {len(chunks)} chunks")
+    log_event(logger, "index.complete", chunk_count=len(chunks))
 
     # Reload BM25 index to make newly indexed file chunks searchable immediately
     if reload_keywords:
@@ -139,7 +146,7 @@ def index_single_file(json_path: str, user_id: str = "default_tenant", *, reload
             from app.retrieval.bm25_index import reload_index
             reload_index(user_id=user_id)
         except Exception as e:
-            print(f"Failed to reload BM25 index: {e}")
+            log_exception(logger, "index.keyword_reload", e)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,9 @@ from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 from app.ingestion.artifacts import parsed_artifact
+from app.logging_utils import get_logger, log_event, log_exception
+
+logger = get_logger("docify.bm25")
 
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -45,7 +48,7 @@ def _load_chunks_internal_user(user_id: str):
                 chunks = json.load(f)
                 new_chunks.extend(chunk for chunk in chunks if chunk.get("source_file") == source.name)
         except Exception as e:
-            print(f"Error loading parsed source {path} for user {user_id}: {e}")
+            log_exception(logger, "bm25.load_source", e)
 
     new_tokenized_chunks = [
         _terms(chunk["text"])
@@ -63,7 +66,7 @@ def reload_index(user_id: str = "default_tenant"):
     with _lock:
         _user_indexes[user_id] = (new_bm25, new_chunks)
 
-    print(f"BM25 index reloaded thread-safely for user '{user_id}' with {len(new_chunks)} chunks.")
+    log_event(logger, "bm25.reloaded", chunk_count=len(new_chunks))
 
 
 def bm25_search(

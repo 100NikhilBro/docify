@@ -242,6 +242,12 @@ Upload, job-status, file-listing, and deletion operations are also available thr
 
 The web app requests `application/x-ndjson` from `/chat`. The stream sends verified text followed by a completion event after the turn is saved, or an error event if saving fails. Existing plain-text clients remain supported.
 
+## Backend logs
+
+Docify writes structured JSON events to Render logs. API responses include a server-generated `X-Request-ID` header. Search for that ID to follow the HTTP request, chat stages, or upload work started by the request. For later upload status checks, use the upload's `job_id` to correlate separate requests. See [request logging](server/README.md#request-logging) for fields and examples.
+
+The backend also supports [optional sampled Langfuse Cloud tracing](server/README.md#optional-langfuse-cloud-tracing) through OpenTelemetry. It is disabled by default and exports only workflow metadata.
+
 ---
 
 ## Testing

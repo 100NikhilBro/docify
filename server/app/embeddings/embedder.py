@@ -4,6 +4,10 @@ import asyncio
 from google.genai import types
 
 from app.genai_client import get_genai_client
+from app.logging_utils import get_logger, log_exception
+
+logger = get_logger("docify.embedding")
+
 
 MODEL_NAME = "gemini-embedding-2"
 
@@ -52,7 +56,7 @@ def get_embeddings_batch(
         except Exception as e:
             if attempt == retries - 1:
                 raise e
-            print(f"[embedder] Batch embedding attempt {attempt + 1} failed: {e}. Retrying in {delay}s...")
+            log_exception(logger, "embedding.batch", e, attempt=attempt + 1, retry_delay_seconds=delay)
             time.sleep(delay)
             delay *= 2
 
@@ -92,6 +96,6 @@ async def get_embeddings_batch_async(
         except Exception as e:
             if attempt == retries - 1:
                 raise e
-            print(f"[embedder] Async batch embedding attempt {attempt + 1} failed: {e}. Retrying in {delay}s...")
+            log_exception(logger, "embedding.async_batch", e, attempt=attempt + 1, retry_delay_seconds=delay)
             await asyncio.sleep(delay)
             delay *= 2

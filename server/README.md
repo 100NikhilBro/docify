@@ -1,5 +1,37 @@
 # Query regression tests
 
+## Request logging
+
+FastAPI assigns a new `X-Request-ID` for each HTTP request. The workspace origin can read it through CORS. IDs also appear on validation errors and unhandled-error responses. A client's incoming ID does not override the server's ID.
+
+Docify's JSON logs include a UTC timestamp, level, event name, logger, and request ID when one is active. HTTP events record the route template, method, status, and elapsed milliseconds through the final response chunk. Background indexing logs retain the upload request ID and include `job_id`. Later status polls get their own request IDs. Chat and indexing events record counts, timings, and error types without including document or answer text in those structured events.
+
+For example, inspect a response header on staging:
+
+```powershell
+curl.exe -i https://docify-staging-api.onrender.com/health
+```
+
+Search for the returned ID in Render's logs. The backend Docker command disables the default Uvicorn access log to avoid duplicate HTTP logging. Third-party libraries can still emit their own diagnostics. Local logs stay in Render.
+
+## Optional Langfuse Cloud tracing
+
+Create a Langfuse Hobby project, then set these values in the **backend** environment. Keep both project keys in Render's environment settings.
+
+```env
+DOCIFY_LANGFUSE_ENABLED=true
+DOCIFY_LANGFUSE_REGION=eu
+DOCIFY_TRACE_SAMPLE_RATE=0.05
+LANGFUSE_PUBLIC_KEY=
+LANGFUSE_SECRET_KEY=
+```
+
+Use `eu` or `us` to match your project. Tracing is off by default. A sample rate of `0.05` samples about 5% of eligible requests and keeps their child spans together. Use `0` to disable exports or `1` for a short staging smoke test. Return to the low rate after checking the trace. Langfuse counts spans toward the [Hobby allowance](https://langfuse.com/pricing), so monitor project usage.
+
+Trace coverage is limited to authenticated workflow entry points at `POST /chat`, `POST /upload`, and `POST /upload/youtube`. A request can be traced even if authentication rejects it. Health checks, CORS preflights, and upload polls do not consume trace quota. Trace data consists of fixed span names, generated request IDs, HTTP status, completion, timings, and error status. Prompts, answers, document content, filenames, tenant IDs, credentials, and exception messages are excluded from span data. The exporter sends project credentials in the OTLP authorization header.
+
+Exports run in a bounded background queue. Chat and uploads continue if the collector is unavailable. For a staging smoke test, send a question about a synthetic document and check Langfuse for the `chat` trace and its child spans. Match the trace's `docify.request_id` with the API's `X-Request-ID` header. [Langfuse OTLP ingestion](https://langfuse.com/docs/api-and-data-platform/features/public-api)
+
 ## Staging with an ephemeral filesystem
 
 Apply [the private Storage and Realtime migration](supabase/staging_storage_realtime.sql) to the staging Supabase project. Configure the backend with `SUPABASE_DOCUMENT_BUCKET=docify-staging-documents` and the same server-only `SUPABASE_URL` and `SUPABASE_KEY` used for chat. This mode assumes one backend instance and a separate durable Qdrant collection or cluster.

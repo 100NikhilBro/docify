@@ -111,7 +111,7 @@ def build_contents(prompt, image_paths=None, *, strict_images=False):
             except Exception:
                 if strict_images:
                     raise
-                logger.warning("Unable to load image: %s", path)
+                logger.warning("Unable to load image")
 
     return contents
 
@@ -169,7 +169,7 @@ def generate_answer(prompt: str, image_paths: list = None, *, response_schema=No
         if image_paths or response_schema or not should_fallback(error):
             raise
 
-        logger.warning("Gemini failed; trying Groq fallback: %s", error)
+        logger.warning("Gemini failed; trying Groq fallback: %s", type(error).__name__)
         return groq_generate(prompt)
 
 
@@ -194,7 +194,7 @@ def stream_answer(prompt: str, image_paths: list = None):
         if started or image_paths or not should_fallback(error):
             raise
 
-        logger.warning("Gemini streaming failed; trying Groq: %s", error)
+        logger.warning("Gemini streaming failed; trying Groq: %s", type(error).__name__)
 
         stream = get_groq_client().chat.completions.create(
             model=GROQ_MODEL,
@@ -243,7 +243,7 @@ async def generate_answer_async(
         if image_paths or task_instruction or response_mime_type or response_schema or model != GEMINI_MODEL or not should_fallback(error):
             raise
 
-        logger.warning("Gemini async failed; trying Groq: %s", error)
+        logger.warning("Gemini async failed; trying Groq: %s", type(error).__name__)
         return await groq_generate_async(prompt)
 
 
@@ -268,7 +268,7 @@ async def stream_answer_async(prompt: str, image_paths: list = None):
         if started or image_paths or not should_fallback(error):
             raise
 
-        logger.warning("Gemini async streaming failed; trying Groq: %s", error)
+        logger.warning("Gemini async streaming failed; trying Groq: %s", type(error).__name__)
 
         stream = await get_async_groq_client().chat.completions.create(
             model=GROQ_MODEL,

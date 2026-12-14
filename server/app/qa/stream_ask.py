@@ -26,7 +26,8 @@ from app.agent.handlers import (
     handle_aggregation,
     handle_comparison,
 )
-from app.logging_utils import get_logger, log_exception
+from app.logging_utils import get_logger, log_event, log_exception
+from app.tracing import mark_trace_error, trace_stage
 from app.vectorstore.supabase_client import (
     CHAT_STORAGE_UNAVAILABLE,
     ChatStorageUnavailable,
@@ -45,35 +46,22 @@ async def stream_question(
 ):
     final_answer = ""
     t0 = time.perf_counter()
-    logger.info(
-        "chat.start user=%s session=%s files=%s q_len=%s",
-        user_id,
-        session_id,
-        selected_files,
-        len(question or ""),
-    )
+    log_event(logger, "chat.started", has_session=session_id is not None, selected_file_count=len(selected_files or []), question_chars=len(question or ""))
 
     try:
         t = time.perf_counter()
-        rewritten_question = await rewrite_query_async(
-            question,
-            user_id=user_id,
-            session_id=session_id
-        )
-        logger.info(
-            "chat.rewrite done in %.2fs changed=%s",
-            time.perf_counter() - t,
-            rewritten_question != question,
-        )
+        with trace_stage("chat.rewrite"):
+            rewritten_question = await rewrite_query_async(
+                question,
+                user_id=user_id,
+                session_id=session_id
+            )
+        log_event(logger, "chat.rewrite", duration_ms=round((time.perf_counter() - t) * 1000, 2), changed=rewritten_question != question)
 
         t = time.perf_counter()
-        intent = await classify_query(rewritten_question, selected_files or [])
-        logger.info(
-            "chat.classify intent=%s files=%s in %.2fs",
-            intent,
-            selected_files,
-            time.perf_counter() - t,
-        )
+        with trace_stage("chat.classify"):
+            intent = await classify_query(rewritten_question, selected_files or [])
+        log_event(logger, "chat.classify", intent=intent, duration_ms=round((time.perf_counter() - t) * 1000, 2))
 
         if intent == "document_summary":
             async for token in handle_document_summary(
@@ -99,20 +87,17 @@ async def stream_question(
 
         else:
             t = time.perf_counter()
-            if intent == "agent_retrieval":
-                chunks = await retrieve_agent_evidence(
-                    rewritten_question, user_id=user_id, selected_files=selected_files,
-                    search=retrieve_per_file_async,
-                )
-            else:
-                chunks = await retrieve_per_file_async(
-                    rewritten_question, user_id=user_id, selected_files=selected_files,
-                )
-            logger.info(
-                "chat.retrieve chunks=%s in %.2fs",
-                len(chunks),
-                time.perf_counter() - t,
-            )
+            with trace_stage("chat.retrieve"):
+                if intent == "agent_retrieval":
+                    chunks = await retrieve_agent_evidence(
+                        rewritten_question, user_id=user_id, selected_files=selected_files,
+                        search=retrieve_per_file_async,
+                    )
+                else:
+                    chunks = await retrieve_per_file_async(
+                        rewritten_question, user_id=user_id, selected_files=selected_files,
+                    )
+            log_event(logger, "chat.retrieve", chunk_count=len(chunks), duration_ms=round((time.perf_counter() - t) * 1000, 2))
 
             if not chunks:
                 final_answer = "I couldn't find evidence in the available documents to answer this question."
@@ -123,11 +108,7 @@ async def stream_question(
                     final_answer += token
                     yield token
 
-        logger.info(
-            "chat.ok total=%.2fs answer_chars=%s",
-            time.perf_counter() - t0,
-            len(final_answer),
-        )
+        log_event(logger, "chat.answer_ready", duration_ms=round((time.perf_counter() - t0) * 1000, 2), answer_chars=len(final_answer))
 
     except ChatStorageUnavailable:
         if requires_durable_chat():
@@ -135,13 +116,14 @@ async def stream_question(
         yield CHAT_STORAGE_UNAVAILABLE
         return
     except GeminiSafetyBlocked:
-        logger.info("chat.safety_blocked")
+        log_event(logger, "chat.safety_blocked")
         notice = "This request or response was stopped by the content safety filter."
         if final_answer:
             notice = f"\n\n{notice}"
         final_answer += notice
         yield notice
     except Exception as e:
+        mark_trace_error()
         log_exception(logger, "chat.pipeline", e)
         error_msg = (
             "Sorry — I hit an error while retrieving or generating an answer. "
@@ -152,22 +134,24 @@ async def stream_question(
 
     if requires_durable_chat():
         if session_id:
-            await insert_chat_turn(session_id, user_id, question, final_answer)
+            with trace_stage("chat.persist"):
+                await insert_chat_turn(session_id, user_id, question, final_answer)
         return
 
     try:
-        await add_message_async(
-            "user",
-            question,
-            user_id=user_id,
-            session_id=session_id
-        )
-        await add_message_async(
-            "assistant",
-            final_answer,
-            user_id=user_id,
-            session_id=session_id
-        )
+        with trace_stage("chat.persist"):
+            await add_message_async(
+                "user",
+                question,
+                user_id=user_id,
+                session_id=session_id
+            )
+            await add_message_async(
+                "assistant",
+                final_answer,
+                user_id=user_id,
+                session_id=session_id
+            )
     except ChatStorageUnavailable:
         yield "\n\nChat history could not be saved. Please try again."
 
@@ -224,8 +208,4 @@ If you quote or reference a YouTube video, include the exact timestamp in the fo
     async for token in verify_claim_stream(tokens, question, chunks):
         token_count += 1
         yield token
-    logger.info(
-        "chat.gemini_stream fragments=%s in %.2fs",
-        token_count,
-        time.perf_counter() - t,
-    )
+    log_event(logger, "chat.verified_stream", fragment_count=token_count, duration_ms=round((time.perf_counter() - t) * 1000, 2))

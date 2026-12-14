@@ -22,6 +22,9 @@ from pydantic import BaseModel, Field, StringConstraints
 from app.qa.stream_ask import stream_question
 from app.api.auth import get_current_user
 from app.api.cors import configure_cors
+from app.api.request_logging import HEADER, RequestLoggingMiddleware
+from app.logging_utils import get_logger, log_event, log_exception
+from app.tracing import mark_trace_error
 from app.vectorstore.supabase_client import (
     CHAT_STORAGE_UNAVAILABLE,
     ChatStorageUnavailable,
@@ -55,6 +58,7 @@ class YouTubeRequest(BaseModel):
 START_TIME = time.time()
 
 app = FastAPI(title="Docify API", version="1.0.0")
+logger = get_logger("docify.api")
 
 async def restore_documents(user_id: str):
     if private_storage.enabled():
@@ -72,6 +76,16 @@ async def chat_storage_unavailable(_request, _error):
 
 
 configure_cors(app, os.environ)
+app.add_middleware(RequestLoggingMiddleware)
+
+
+@app.exception_handler(Exception)
+async def internal_server_error(request, _error):
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error."},
+        headers={HEADER: request.state.request_id},
+    )
 
 
 class ChatRequest(BaseModel):
@@ -86,8 +100,6 @@ async def chat(
     user_id: str = Depends(get_current_user),
     accept: Annotated[str, Header()] = "",
 ):
-    from app.logging_utils import get_logger
-
     session_id = str(request.session_id) if request.session_id is not None else None
     durable = requires_durable_chat()
     if durable and session_id is None:
@@ -109,13 +121,9 @@ async def chat(
         if pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename).is_file():
             raise HTTPException(status_code=409, detail="A selected document is not indexed yet. Check its upload status and try again.")
 
-    log = get_logger("docify.api")
-    log.info(
-        "POST /chat auth_ok user=%s session=%s files=%s q_len=%s",
-        user_id,
-        request.session_id,
-        request.selected_files,
-        len(request.question or ""),
+    log_event(
+        logger, "chat.accepted", has_session=session_id is not None,
+        selected_file_count=len(selected_files), question_chars=len(request.question),
     )
 
     async def event_generator():
@@ -132,7 +140,9 @@ async def chat(
             try:
                 async for token in event_generator():
                     yield json.dumps({"type": "delta", "text": token}) + "\n"
-            except ChatStorageUnavailable:
+            except ChatStorageUnavailable as error:
+                mark_trace_error()
+                log_exception(logger, "chat.stream_storage", error)
                 yield json.dumps({"type": "error", "text": CHAT_STORAGE_UNAVAILABLE}) + "\n"
                 return
             yield '{"type":"done"}\n'

@@ -11,6 +11,9 @@ from qdrant_client.models import (
 )
 
 from app.vectorstore.qdrant_client import COLLECTION_NAME, client
+from app.logging_utils import get_logger, log_event, log_exception
+
+logger = get_logger("docify.qdrant")
 
 
 def _ensure_payload_indexes():
@@ -74,7 +77,7 @@ def create_collection(vector_size: int):
         ),
     )
     _ensure_payload_indexes()
-    print(f"Qdrant collection '{COLLECTION_NAME}' created with Distance.DOT")
+    log_event(logger, "qdrant.collection_created")
 
 
 def has_vectors_for_file(user_id: str, source_file: str, expected_ids=None) -> bool:
@@ -101,7 +104,7 @@ def has_vectors_for_file(user_id: str, source_file: str, expected_ids=None) -> b
         )
         return result.count == len(expected_ids) if expected_ids is not None else (result.count or 0) > 0
     except Exception as e:
-        print(f"[store] has_vectors_for_file failed: {e}")
+        log_exception(logger, "qdrant.vector_check", e)
         return False
 
 
@@ -125,12 +128,9 @@ def delete_chunks_for_file(user_id: str, source_file: str) -> None:
                 ]
             ),
         )
-        print(
-            f"[store] Deleted existing points for user_id={user_id} "
-            f"source_file={source_file}"
-        )
+        log_event(logger, "qdrant.document_vectors_deleted")
     except Exception as e:
-        print(f"[store] delete_chunks_for_file failed: {e}")
+        log_exception(logger, "qdrant.delete_vectors", e)
         raise
 
 
@@ -166,14 +166,11 @@ def store_chunks(
                 collection_name=COLLECTION_NAME,
                 points=points,
             )
-            print(f"Stored {len(points)} chunks with user_id: {user_id}")
+            log_event(logger, "qdrant.vectors_stored", point_count=len(points))
             return
         except Exception as e:
             if attempt == retries - 1:
                 raise e
-            print(
-                f"[store] Qdrant upsert attempt {attempt + 1} failed: {e}. "
-                f"Retrying in {delay}s..."
-            )
+            log_exception(logger, "qdrant.write_vectors", e, attempt=attempt + 1, retry_delay_seconds=delay)
             time.sleep(delay)
             delay *= 2

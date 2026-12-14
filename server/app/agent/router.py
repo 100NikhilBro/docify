@@ -121,7 +121,7 @@ async def classify_query(
         result = (raw or "").strip().lower()
         valid = {"chunk_retrieval", "document_summary", "aggregation", "comparison", "agent_retrieval"}
         intent = result if result in valid else "chunk_retrieval"
-        logger.info("classify.llm raw=%r intent=%s", (raw or "")[:80], intent)
+        logger.info("classify.llm intent=%s", intent)
         return intent
     except GeminiSafetyBlocked:
         raise
