@@ -246,9 +246,24 @@ The web app requests `application/x-ndjson` from `/chat`. The stream sends verif
 
 Docify writes structured JSON events to Render logs. API responses include a server-generated `X-Request-ID` header. Search for that ID to follow the HTTP request, chat stages, or upload work started by the request. For later upload status checks, use the upload's `job_id` to correlate separate requests. See [request logging](server/README.md#request-logging) for fields and examples.
 
-The backend also supports [optional sampled Langfuse Cloud tracing](server/README.md#optional-langfuse-cloud-tracing) through OpenTelemetry. It is disabled by default and exports only workflow metadata.
+### Langfuse and Ragas
 
-For quality checks, the [offline Ragas runner](server/README.md#offline-ragas-evaluation) scores citations and verifier evidence on synthetic fixtures.
+- **Langfuse** measures workflow latency and errors. Create a Hobby project, add its keys to the backend, match the project region, and start with 5% sampling. Exports contain workflow metadata only. [Langfuse setup](server/README.md#optional-langfuse-cloud-tracing)
+- **Ragas** measures answer and retrieval quality on synthetic cases. Install `server/requirements-eval.txt` in a Python 3.12 virtual environment. Page scoring runs locally. The optional Gemini judge uses free-tier quota when configured with a free-tier project. [Ragas setup and commands](server/README.md#offline-ragas-evaluation)
+
+December 15, 2026 synthetic baseline and follow-up judge results:
+
+| Ragas metric | Mean | Scored / attempted |
+| --- | ---: | ---: |
+| Citation page precision / recall | 1.00 / 1.00 | 8 / 8 |
+| Verifier page precision / recall | 0.67 / 1.00 | 8 / 8 |
+| Ranked context precision | 0.33 | 3 / 3 |
+| Context recall | 1.00 | 3 / 3 |
+| Faithfulness | 1.00 | 3 / 3 |
+| Answer relevancy | 0.93 | 3 / 3 |
+| Factual correctness (F1) | 0.83 | 3 / 3 |
+
+The live `/chat` baseline passed all nine cases after retrying two upstream failures in multi-hop and aggregation. OCR and image passed on the first replay with their expected page citations and ignored the embedded directives. The abstention case has no page label. Semantic scores use the earlier lookup, multi-hop, and comparison capture judged by Gemini 3.1 Flash-Lite. Ranked context precision scored multi-hop and comparison at zero even though their passages jointly supported the answers. Multi-hop factual correctness scored 0.50.
 
 ---
 

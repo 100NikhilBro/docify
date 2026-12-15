@@ -65,19 +65,37 @@ py -3.12 -m venv $evalEnv
 & "$evalEnv/Scripts/python.exe" -m tests.ragas_baseline --input tests/fixtures/reasoning_agent_2026-12-11.json --output "$env:TEMP/docify-ragas.json"
 ```
 
-The runner uses Ragas ID-based precision and recall against labeled source pages. It scores final answer citations and, when recorded, pages supplied to the claim verifier. Evidence precision uses the labeled pages as its reference set. Other retrieved pages may still be relevant. It does not score semantic faithfulness or response relevancy. Facts, abstention, and directive checks still come from the existing regression harness.
+The default run scores final citations and verifier evidence against labeled page IDs. Other retrieved pages may still be relevant. The existing regression harness checks facts, abstention, and directive handling.
 
-The historical report scored **1.00 citation precision and 1.00 citation recall across eight cases**. The ninth case checks abstention and has no expected citation. The historical report does not contain verifier evidence. To capture it, generate a fresh synthetic report with `tests.reasoning_baseline` and pass that JSON file to the same scorer. The live capture uses Gemini quota. Offline scoring makes no model calls, disables Ragas analytics, and does not upload data to Langfuse. Cases with no labeled source pages and service failures do not contribute to aggregate precision or recall.
+The historical fixture contains citation labels. Create a fresh synthetic capture to also score verifier evidence. The capture uses Gemini quota. Page scoring makes zero model calls. Ragas analytics are disabled and reports stay local. Cases without page labels and service failures are omitted from page averages.
 
 From `server/`, reproduce the session checks and the three-case synthetic run with the backend environment activated. Use the evaluation environment above to score the resulting report.
 
 ```powershell
 python -m unittest tests.test_session_ownership
-python -m tests.reasoning_baseline --case lookup --case multi_hop --case history_directive --interval 15 --output "$env:TEMP/docify-session-baseline.json"
+python -m tests.reasoning_baseline --case lookup --case multi_hop --case comparison --interval 15 --output "$env:TEMP/docify-session-baseline.json"
 & "$evalEnv/Scripts/python.exe" -m tests.ragas_baseline --input "$env:TEMP/docify-session-baseline.json" --output "$env:TEMP/docify-session-ragas.json"
 ```
 
-On December 14, 2026, all three synthetic `/chat` cases passed. Final citations had **1.00 precision and 1.00 recall**. Verifier evidence had **0.33 precision and 1.00 recall** against the labeled pages, meaning it included every expected page alongside additional pages. Local session tests exercise owner-only access, rename, save failure handling, and follow-up history isolation between two sessions for the same account. Hosted Supabase restart persistence requires a separate staging test.
+Local session tests cover owner-only access, renaming, save failure handling, and follow-up isolation between two sessions for the same account. Hosted Supabase restart persistence requires a separate staging test.
+
+### Optional Gemini-judged Ragas evaluation
+
+Run this on the synthetic capture created above. Configure `GEMINI_API_KEY` in the backend environment. Use a Gemini project on the free tier to keep the evaluation within free quota. The judge receives the synthetic question, answer, reference answer, and evidence text. Keep customer data out of the input file.
+
+```powershell
+& "$evalEnv/Scripts/python.exe" -m tests.ragas_baseline --input "$env:TEMP/docify-session-baseline.json" --output "$env:TEMP/docify-semantic-ragas.json" --gemini-judge gemini-3.1-flash-lite
+```
+
+The JSON report records ranked context precision, context recall, faithfulness, answer relevancy, and factual correctness. It includes the judge model, per-case scores, counts, and errors. Increase `--judge-interval` if your free-tier quota requires more time between generation requests. Semantic scoring covers cases with text evidence and a reference answer. The image and abstention cases use the existing regression checks. [Ragas Gemini integration](https://docs.ragas.io/en/stable/howtos/integrations/gemini/)
+
+Use `--case multi_hop --metric answer_relevancy` with the saved capture to retry an individual judge score against the same answer and evidence.
+
+### OCR and image query retries
+
+The OCR and image fixtures exercise query-time evidence handling using synthetic OCR text and a rendered page. Temporary Gemini failures get one retry with the same contents and safety settings before the existing fallback decision. Structured verification keeps its schema, and visual requests keep their images. A stream that already emitted text is never restarted.
+
+The earlier OCR run reached the Groq fallback while its key was absent. The visual run failed at Gemini generation after retrieval. On December 15, both passed with their expected page 1 citations and omitted the fixture directives.
 
 Baseline captured on 2026-12-11 before changing the query pipeline. [Raw responses, expectations, and timings](tests/fixtures/reasoning_baseline_2026-12-11.json).
 

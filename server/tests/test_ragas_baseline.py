@@ -1,7 +1,9 @@
 import importlib.util
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
-from tests.ragas_baseline import answer_pages, evaluate_report, report_rows
+from tests.ragas_baseline import answer_pages, evaluate_report, evaluate_semantic, report_rows
 
 
 class TestRagasBaseline(unittest.IsolatedAsyncioTestCase):
@@ -28,3 +30,36 @@ class TestRagasBaseline(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["summary"]["citations"], {"scored_cases": 2, "precision": 1.0, "recall": 1.0})
         self.assertEqual(report["summary"]["verifier_evidence"], {"scored_cases": 1, "precision": 0.5, "recall": 1.0})
         self.assertIsNone(report["cases"][1]["verifier_evidence"])
+
+    @unittest.skipUnless(importlib.util.find_spec("ragas"), "Install requirements-eval.txt to run Ragas metrics.")
+    async def test_semantic_errors_are_counted_and_missing_context_is_skipped(self):
+        row = {
+            "case": {"name": "lookup", "question": "How long is the window?", "citations": []},
+            "outcome": "pass",
+            "checks": {},
+            "answer": "30 days. [North.pdf, page 1]",
+            "verifier_evidence_text": ["The window is 30 days."],
+        }
+        missing = {**row, "verifier_evidence_text": None}
+        snapshot = [row, missing]
+        report = await evaluate_report(snapshot)
+        from ragas.metrics import collections
+
+        success = AsyncMock(return_value=SimpleNamespace(value=0.75))
+        failure = AsyncMock(side_effect=TimeoutError)
+        with (
+            patch("ragas.llms.llm_factory"),
+            patch.multiple(
+                collections,
+                AnswerRelevancy=lambda **kwargs: SimpleNamespace(ascore=failure),
+                ContextPrecision=lambda **kwargs: SimpleNamespace(ascore=success),
+                ContextRecall=lambda **kwargs: SimpleNamespace(ascore=success),
+                FactualCorrectness=lambda **kwargs: SimpleNamespace(ascore=success),
+                Faithfulness=lambda **kwargs: SimpleNamespace(ascore=success),
+            ),
+        ):
+            await evaluate_semantic(snapshot, report, None, "fixture", None)
+        self.assertNotIn("semantic", report["cases"][1])
+        self.assertEqual(report["summary"]["semantic"]["faithfulness"], {"mean": 0.75, "scored_cases": 1, "errors": 0})
+        self.assertEqual(report["summary"]["semantic"]["answer_relevancy"], {"mean": None, "scored_cases": 0, "errors": 1})
+        self.assertEqual(failure.await_args.kwargs["response"].strip(), "30 days.")

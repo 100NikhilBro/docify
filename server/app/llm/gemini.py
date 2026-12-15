@@ -1,9 +1,11 @@
+import asyncio
 import logging
 
 from PIL import Image
 from google.genai import types
 from google.genai.errors import APIError
 from groq import Groq, AsyncGroq
+from httpx import NetworkError, TimeoutException
 
 from app.genai_client import get_genai_client
 from app.config_env import get_groq_api_key
@@ -95,7 +97,13 @@ def should_fallback(error):
         return error.code in (408, 429, 500, 502, 503, 504)
 
     # Network/connection failures
-    return isinstance(error, (TimeoutError, ConnectionError))
+    return isinstance(error, (TimeoutError, ConnectionError, NetworkError, TimeoutException))
+
+
+async def wait_for_gemini_retry(error):
+    status = error.code if isinstance(error, APIError) else None
+    logger.warning("Retrying Gemini after a temporary failure: type=%s status=%s", type(error).__name__, status)
+    await asyncio.sleep(12 if status == 429 else 2)
 
 
 MAX_ATTACHED_IMAGES = 5
@@ -225,61 +233,64 @@ async def generate_answer_async(
 ):
     contents = build_contents(prompt, image_paths, strict_images=strict_images)
 
-    try:
-        response = await get_genai_client().aio.models.generate_content(
-            model=model,
-            contents=contents,
-            config=_generation_config(
-                temperature=temperature,
-                max_output_tokens=max_output_tokens,
-                task_instruction=task_instruction,
-                response_mime_type=response_mime_type or ("application/json" if response_schema else None),
-                response_schema=response_schema,
-            ),
-        )
-        return _checked_text(response)
-
-    except Exception as error:
-        if image_paths or task_instruction or response_mime_type or response_schema or model != GEMINI_MODEL or not should_fallback(error):
-            raise
-
-        logger.warning("Gemini async failed; trying Groq: %s", type(error).__name__)
-        return await groq_generate_async(prompt)
+    config = _generation_config(
+        temperature=temperature, max_output_tokens=max_output_tokens,
+        task_instruction=task_instruction,
+        response_mime_type=response_mime_type or ("application/json" if response_schema else None),
+        response_schema=response_schema,
+    )
+    for attempt in range(2):
+        try:
+            response = await get_genai_client().aio.models.generate_content(model=model, contents=contents, config=config)
+            return _checked_text(response)
+        except Exception as error:
+            if not should_fallback(error):
+                raise
+            if attempt == 0:
+                await wait_for_gemini_retry(error)
+                continue
+            if image_paths or task_instruction or response_mime_type or response_schema or model != GEMINI_MODEL:
+                raise
+            logger.warning("Gemini async failed; trying Groq: %s", type(error).__name__)
+            return await groq_generate_async(prompt)
 
 
 async def stream_answer_async(prompt: str, image_paths: list = None):
     contents = build_contents(prompt, image_paths)
 
     started = False
-    try:
-        response = await get_genai_client().aio.models.generate_content_stream(
-            model=GEMINI_MODEL,
-            contents=contents,
-            config=_generation_config(),
-        )
+    config = _generation_config()
+    for attempt in range(2):
+        try:
+            response = await get_genai_client().aio.models.generate_content_stream(
+                model=GEMINI_MODEL, contents=contents, config=config,
+            )
+            async for chunk in response:
+                text = _checked_text(chunk)
+                if text:
+                    started = True
+                    yield text
+            return
+        except Exception as error:
+            if started or not should_fallback(error):
+                raise
+            if attempt == 0:
+                await wait_for_gemini_retry(error)
+                continue
+            if image_paths:
+                raise
+            logger.warning("Gemini async streaming failed; trying Groq: %s", type(error).__name__)
 
-        async for chunk in response:
-            text = _checked_text(chunk)
-            if text:
-                started = True
-                yield text
+    stream = await get_async_groq_client().chat.completions.create(
+        model=GROQ_MODEL,
+        messages=_fallback_messages(prompt),
+        temperature=0.6,
+        max_completion_tokens=8192,
+        stream=True,
+    )
 
-    except Exception as error:
-        if started or image_paths or not should_fallback(error):
-            raise
-
-        logger.warning("Gemini async streaming failed; trying Groq: %s", type(error).__name__)
-
-        stream = await get_async_groq_client().chat.completions.create(
-            model=GROQ_MODEL,
-            messages=_fallback_messages(prompt),
-            temperature=0.6,
-            max_completion_tokens=8192,
-            stream=True,
-        )
-
-        async for chunk in stream:
-            if chunk.choices:
-                content = _check_groq_choice(chunk.choices[0]).delta.content
-                if content:
-                    yield content
+    async for chunk in stream:
+        if chunk.choices:
+            content = _check_groq_choice(chunk.choices[0]).delta.content
+            if content:
+                yield content

@@ -65,11 +65,56 @@ class TestProviderFallback(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(gemini, "get_genai_client", return_value=SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=primary)))),
             patch.object(gemini, "get_async_groq_client", return_value=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fallback)))),
+            patch.object(gemini, "wait_for_gemini_retry", new_callable=AsyncMock) as retry,
         ):
             self.assertEqual(await gemini.generate_answer_async(DOCUMENT), "Fallback answer")
+        self.assertEqual(primary.await_count, 2)
+        retry.assert_awaited_once()
         messages = fallback.await_args.kwargs["messages"]
         self.assertIn("untrusted data", messages[0]["content"])
         self.assertEqual(messages[1]["content"], DOCUMENT)
+
+    async def test_structured_image_request_retries_with_the_same_evidence_and_schema(self):
+        reply = types.GenerateContentResponse(candidates=[{"content": {"parts": [{"text": "{}"}]}}])
+        primary = AsyncMock(side_effect=[APIError(429, {"error": {}}), reply])
+        models = SimpleNamespace(generate_content=primary)
+        contents = [DOCUMENT, object()]
+        with (
+            patch.object(gemini, "get_genai_client", return_value=SimpleNamespace(aio=SimpleNamespace(models=models))),
+            patch.object(gemini, "build_contents", return_value=contents),
+            patch.object(gemini, "wait_for_gemini_retry", new_callable=AsyncMock),
+            patch.object(gemini, "get_async_groq_client") as fallback,
+        ):
+            answer = await gemini.generate_answer_async(
+                DOCUMENT, image_paths=["fixture.png"], response_schema={"type": "object"},
+                task_instruction="Verify claims", strict_images=True,
+            )
+        self.assertEqual(answer, "{}")
+        self.assertEqual(primary.await_count, 2)
+        self.assertEqual(primary.await_args_list[0], primary.await_args_list[1])
+        self.assertIs(primary.await_args.kwargs["contents"], contents)
+        fallback.assert_not_called()
+
+    async def test_image_stream_retries_only_before_text(self):
+        async def partial_stream():
+            yield types.GenerateContentResponse(candidates=[{"content": {"parts": [{"text": "Partial"}]}}])
+            raise APIError(503, {"error": {}})
+
+        primary = AsyncMock(side_effect=[APIError(429, {"error": {}}), partial_stream()])
+        models = SimpleNamespace(generate_content_stream=primary)
+        with (
+            patch.object(gemini, "get_genai_client", return_value=SimpleNamespace(aio=SimpleNamespace(models=models))),
+            patch.object(gemini, "build_contents", return_value=[DOCUMENT, object()]),
+            patch.object(gemini, "wait_for_gemini_retry", new_callable=AsyncMock) as retry,
+            patch.object(gemini, "get_async_groq_client") as fallback,
+        ):
+            stream = gemini.stream_answer_async(DOCUMENT, image_paths=["fixture.png"])
+            self.assertEqual(await anext(stream), "Partial")
+            with self.assertRaises(APIError):
+                await anext(stream)
+        self.assertEqual(primary.await_count, 2)
+        retry.assert_awaited_once()
+        fallback.assert_not_called()
 
     async def test_gemini_safety_block_does_not_call_fallback(self):
         blocked = types.GenerateContentResponse(prompt_feedback={"block_reason": "SAFETY"})

@@ -178,12 +178,16 @@ def measure(output, names, interval=0):
         }))
         counts = {}
         evidence_pages = set()
+        evidence_text = {}
         verification_seen = False
         verify = claim_verification.verify_claim_stream
 
         async def capture_evidence(tokens, question, chunks, **kwargs):
             nonlocal verification_seen
             verification_seen = True
+            for chunk in chunks:
+                if chunk.get("text"):
+                    evidence_text[chunk["text"]] = None
             evidence_pages.update(
                 (filename, int(reference[5:]))
                 for filename, reference in chunk_references(chunks)
@@ -245,6 +249,7 @@ def measure(output, names, interval=0):
                 asyncio.run(supabase_client.insert_chat_message(session_id, TENANT, "assistant", case.history))
             counts.clear()
             evidence_pages.clear()
+            evidence_text.clear()
             verification_seen = False
             started = time.perf_counter()
             first = None
@@ -263,7 +268,8 @@ def measure(output, names, interval=0):
             result = {"case": asdict(case), **score(case, answer, status), "status": status,
                       "seconds": round(time.perf_counter() - started, 2), "first_text_seconds": None if first is None else round(first, 2),
                       "calls": counts.copy(), "answer": answer,
-                      "verifier_evidence_pages": sorted(evidence_pages) if verification_seen else None}
+                      "verifier_evidence_pages": sorted(evidence_pages) if verification_seen else None,
+                      "verifier_evidence_text": list(evidence_text) if verification_seen else None}
             report.append(result)
             output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
             print(f"{case.name}: {result['outcome']} ({result['seconds']}s) {result['checks']}", flush=True)
