@@ -1,7 +1,9 @@
 import os
 import json
 import asyncio
+import re
 import time
+from collections import Counter
 from typing import Annotated, Optional, List
 from pathlib import Path
 from uuid import UUID
@@ -20,6 +22,7 @@ from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Pla
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.qa.stream_ask import stream_question
+from app.agent.handlers import load_all_parsed_chunks, load_metadata
 from app.api.auth import get_current_user
 from app.api.cors import configure_cors
 from app.api.request_logging import HEADER, RequestLoggingMiddleware
@@ -349,4 +352,50 @@ async def get_file_info(filename: str, user_id: str = Depends(get_current_user))
         total_pages = len(png_files)
 
     return {"filename": safe_filename, "total_pages": total_pages}
+
+
+@app.get("/files/questions")
+async def get_file_questions(filename: str, user_id: str = Depends(get_current_user)):
+    safe_filename = sanitize_filename(filename)
+    await restore_documents(user_id)
+    root = Path(BASE_DIR, "data", "cleaned_pdfs").resolve()
+    tenant = Path(resolve_under_user_dir(str(root), user_id)).resolve()
+    source = (tenant / safe_filename).resolve()
+    parsed_root = Path(BASE_DIR, "data", "parsed").resolve()
+    directory = Path(resolve_under_user_dir(str(parsed_root), user_id)).resolve()
+    if (
+        tenant.parent != root or source.parent != tenant or not source.is_file()
+        or directory.parent != parsed_root
+    ):
+        raise HTTPException(status_code=404, detail="Indexed source not found")
+    parsed = await asyncio.to_thread(parsed_artifact, directory, safe_filename)
+    if parsed is None or not parsed.is_file() or not parsed.resolve().is_relative_to(directory):
+        raise HTTPException(status_code=404, detail="Indexed source not found")
+
+    metadata = await asyncio.to_thread(load_metadata, safe_filename, user_id) or {}
+    topics = metadata.get("key_entities")
+    topics = topics if isinstance(topics, list) else []
+    if not topics:
+        chunks = await asyncio.to_thread(load_all_parsed_chunks, safe_filename, user_id)
+        sample = " ".join(str(chunk.get("text", ""))[:1200] for chunk in chunks[:5])
+        stop_words = {"about", "after", "before", "could", "document", "every", "first", "other", "should",
+                      "their", "there", "these", "those", "through", "under", "using", "which", "while", "would"}
+        words = re.findall(r"[^\W\d_]{5,30}", sample.casefold())
+        topics = [word for word, _ in Counter(word for word in words if word not in stop_words).most_common(2)]
+    title = safe_filename[:160]
+    questions = []
+    for topic in topics[:12]:
+        if not isinstance(topic, str):
+            continue
+        label = " ".join(topic.split())
+        if 1 <= len(label) <= 80 and all(char not in label for char in "?<>"):
+            question = f"What does {title} say about {label}?"
+            if question not in questions:
+                questions.append(question)
+        if len(questions) == 2:
+            break
+    questions.append(f"Summarize the key points in {title}.")
+    if len(questions) < 3:
+        questions.append(f"What are the main conclusions in {title}?")
+    return {"questions": questions}
 

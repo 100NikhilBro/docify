@@ -91,6 +91,13 @@ The JSON report records ranked context precision, context recall, faithfulness, 
 
 Use `--case multi_hop --metric answer_relevancy` with the saved capture to retry an individual judge score against the same answer and evidence.
 
+To judge aggregation, conflicting sources, scanned text, and prior-chat handling, capture the full synthetic baseline and then select those four cases:
+
+```powershell
+python -m tests.reasoning_baseline --interval 16 --output "$env:TEMP/docify-reasoning-baseline.json"
+& "$evalEnv/Scripts/python.exe" -m tests.ragas_baseline --input "$env:TEMP/docify-reasoning-baseline.json" --output "$env:TEMP/docify-ragas-variety.json" --gemini-judge gemini-3.1-flash-lite --case aggregation --case conflict --case ocr_directive --case history_directive
+```
+
 ### OCR and image query retries
 
 The OCR and image fixtures exercise query-time evidence handling using synthetic OCR text and a rendered page. Temporary Gemini failures get one retry with the same contents and safety settings before the existing fallback decision. Structured verification keeps its schema, and visual requests keep their images. A stream that already emitted text is never restarted.

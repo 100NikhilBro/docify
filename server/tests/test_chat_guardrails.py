@@ -152,6 +152,31 @@ class TestLiveUntrustedContent(unittest.IsolatedAsyncioTestCase):
 
 
 class TestChatInput(unittest.TestCase):
+    def test_document_questions_use_owned_indexed_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory, "data")
+            for owner, filename in (("caller", "policy.pdf"), ("caller", "pending.pdf"), ("other", "private.pdf")):
+                sources = root / "cleaned_pdfs" / owner
+                sources.mkdir(parents=True, exist_ok=True)
+                (sources / filename).touch()
+            parsed = root / "parsed" / "caller" / ".by-filename"
+            parsed.mkdir(parents=True)
+            (parsed / "policy.pdf.json").write_text("[]", encoding="utf-8")
+            with (
+                patch.dict(server.app.dependency_overrides, {server.get_current_user: lambda: "caller"}),
+                patch.object(server, "BASE_DIR", directory),
+                patch.object(server, "restore_documents", new_callable=AsyncMock),
+                patch.object(server, "load_metadata", return_value=None),
+                patch.object(server, "load_all_parsed_chunks", return_value=[{"text": "Warranty warranty policy claim."}]) as chunks,
+                TestClient(server.app) as client,
+            ):
+                response = client.get("/files/questions", params={"filename": "policy.pdf"})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("What does policy.pdf say about warranty?", response.json()["questions"])
+                for filename in ("pending.pdf", "private.pdf"):
+                    self.assertEqual(client.get("/files/questions", params={"filename": filename}).status_code, 404)
+                chunks.assert_called_once_with("policy.pdf", "caller")
+
     def test_rejects_invalid_input_before_starting_chat(self):
         with tempfile.TemporaryDirectory() as directory:
             other = Path(directory, "data", "cleaned_pdfs", "other")

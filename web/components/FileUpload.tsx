@@ -43,6 +43,7 @@ export default function FileUpload({
   selectedFiles,
   setSelectedFiles,
   onFileClick,
+  onIndexed,
 }: {
   mode?: "sidebar" | "card";
   uploadedFiles: string[];
@@ -51,6 +52,7 @@ export default function FileUpload({
   setSelectedFiles: React.Dispatch<React.SetStateAction<string[]>>;
   /** Called when user clicks the preview icon on an indexed file */
   onFileClick?: (filename: string) => void;
+  onIndexed?: (filename: string) => void;
 }) {
   const { getToken, isLoaded, userId } = useAuth();
   
@@ -143,6 +145,7 @@ export default function FileUpload({
           setSelectedFiles((prev) => 
             prev.includes(data.filename) ? prev : [...prev, data.filename]
           );
+          onIndexed?.(data.filename);
         } else if (data.status === "failed") {
           updateTaskStatus(taskId, {
             status: "failed",
@@ -161,7 +164,7 @@ export default function FileUpload({
     };
 
     poll();
-  }, [getToken, fetchUploadedFiles, setSelectedFiles]);
+  }, [getToken, fetchUploadedFiles, setSelectedFiles, onIndexed]);
 
   // Upload file pipeline runner
   const uploadFileTask = useCallback(async (task: UploadTask) => {
@@ -213,6 +216,7 @@ export default function FileUpload({
         setSelectedFiles((prev) => 
           prev.includes(indexedFilename) ? prev : [...prev, indexedFilename]
         );
+        onIndexed?.(indexedFilename);
       } else {
         updateTaskStatus(task.id, {
           status: "processing",
@@ -228,7 +232,7 @@ export default function FileUpload({
         error: err instanceof Error ? err.message : "Upload failed",
       });
     }
-  }, [getToken, pollTaskStatus, fetchUploadedFiles, setSelectedFiles]);
+  }, [getToken, pollTaskStatus, fetchUploadedFiles, setSelectedFiles, onIndexed]);
 
   // Find the active task (uploading or processing)
   const activeTask = uploadTasks.find(

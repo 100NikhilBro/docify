@@ -35,6 +35,8 @@ export default function ChatInterface() {
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState("");
+  const [lastIndexed, setLastIndexed] = useState<{ file: string; revision: number }>();
+  const [documentQuestions, setDocumentQuestions] = useState<{ owner: string; file: string; revision: number; questions: string[] }>();
   const [isLoading, setIsLoading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingSessions, setIsLoadingSessions] = useState(false);
@@ -51,6 +53,7 @@ export default function ChatInterface() {
   const [board, setBoard] = useState<{ capture?: { text: string; source: string } } | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const followMessages = useRef(true);
 
   const scrollToBottom = () => {
@@ -310,6 +313,49 @@ export default function ChatInterface() {
   };
 
   const busy = isLoading || isStreaming || isCreatingSession || isRenaming;
+  const indexedSelection = selectedFiles.filter((file) => uploadedFiles.includes(file));
+  const suggestedFile = lastIndexed && indexedSelection.includes(lastIndexed.file) ? lastIndexed.file : indexedSelection.at(-1);
+  const suggestionRevision = lastIndexed?.file === suggestedFile ? lastIndexed?.revision ?? 0 : 0;
+  const suggestions = userId && suggestedFile
+    ? documentQuestions?.owner === userId && documentQuestions.file === suggestedFile && documentQuestions.revision === suggestionRevision
+      ? documentQuestions.questions
+      : [`Summarize the key points in ${suggestedFile}.`]
+    : [];
+
+  useEffect(() => {
+    if (!userId || !suggestedFile) return;
+    const controller = new AbortController();
+    const file = suggestedFile;
+    const owner = userId;
+    async function loadQuestions() {
+      try {
+        const token = await getToken();
+        if (!token || controller.signal.aborted) return;
+        const response = await fetch(`${API_BASE}/files/questions?${new URLSearchParams({ filename: file })}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const data = await response.json() as { questions?: string[] };
+        if (!controller.signal.aborted && data.questions?.length) {
+          setDocumentQuestions({ owner, file, revision: suggestionRevision, questions: data.questions });
+        }
+      } catch {
+        // The source-specific summary prompt remains available.
+      }
+    }
+    void loadQuestions();
+    return () => controller.abort();
+  }, [getToken, suggestedFile, suggestionRevision, userId]);
+
+  const handleIndexed = useCallback((file: string) => {
+    setLastIndexed((last) => ({ file, revision: (last?.revision ?? 0) + 1 }));
+  }, []);
+
+  function fillQuestion(suggestion: string) {
+    setQuestion(suggestion);
+    composer.current?.focus();
+  }
 
   const renameSession = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -336,6 +382,12 @@ export default function ChatInterface() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+      && !e.nativeEvent.isComposing && !busy && !isLoadingMessages && !question && suggestions[0]) {
+      e.preventDefault();
+      fillQuestion(suggestions[0]);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       sendMessage();
@@ -358,14 +410,6 @@ export default function ChatInterface() {
     const active = sessions.find((s) => s.id === currentSessionId);
     return active ? active.title : "New Conversation";
   };
-
-  // Suggestions for empty state
-  const suggestions = [
-    "Summarize the document",
-    "Explain key architectural findings",
-    "What are the main limitations?",
-    "List structural dependencies"
-  ];
 
   const selectedCount = selectedFiles.length;
   const indexedCount = uploadedFiles.length;
@@ -588,18 +632,6 @@ export default function ChatInterface() {
                   <p className="text-xs text-muted mt-1 mb-6 leading-relaxed">
                     Questions search only the sources you&apos;ve selected for this session.
                   </p>
-                  <div className="grid grid-cols-2 gap-2.5 w-full">
-                    {suggestions.map((sug, i) => (
-                      <button
-                        key={i}
-                        onClick={() => sendMessage(sug)}
-                        disabled={isLoading || isStreaming}
-                        className="p-3 text-[11px] bg-surface hover:bg-surface-2 border border-border-subtle hover:border-accent/40 text-muted hover:text-foreground rounded-xl transition-all text-left font-medium leading-tight cursor-pointer"
-                      >
-                        {sug}
-                      </button>
-                    ))}
-                  </div>
                 </>
               )}
             </div>
@@ -667,8 +699,20 @@ export default function ChatInterface() {
               {isLoading ? "Preparing your answer…" : "Receiving your answer…"}
             </p>
           )}
+          {!busy && !isLoadingMessages && !question && suggestions.length > 0 && (
+            <div id="document-questions" className="mx-auto mb-2 flex max-w-3xl flex-wrap gap-2">
+              {suggestions.map((suggestion, index) => (
+                <button key={suggestion} type="button" onClick={() => fillQuestion(suggestion)}
+                  className="min-w-0 max-w-full rounded-lg border border-border-subtle px-2.5 py-1.5 text-left text-xs text-foreground hover:border-accent">
+                  <span className="line-clamp-2 break-words">{suggestion}</span>
+                  {index === 0 && <kbd className="hidden text-muted sm:inline">Tab to fill</kbd>}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-border-subtle bg-surface p-2 focus-within:border-accent/60">
             <textarea
+              ref={composer}
               aria-label="Ask about your sources"
               rows={2}
               maxLength={8000}
@@ -742,6 +786,7 @@ export default function ChatInterface() {
             setUploadedFiles={setUploadedFiles}
             selectedFiles={selectedFiles}
             setSelectedFiles={setSelectedFiles}
+            onIndexed={handleIndexed}
             onFileClick={(filename) => {
               handleFileClick(filename);
               setIsSourcesOpen(false);

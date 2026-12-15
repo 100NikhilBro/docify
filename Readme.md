@@ -104,6 +104,8 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 - **Saved conversations** — Rename chats in the workspace. Supabase stores chat history in production, and private Storage keeps completed source files and parsed artifacts available across backend restarts.
 - **Notes canvas** — Open **Notes** to write directly on the canvas, draw with a freehand pen, and add boxes or arrows. Use Select to move an item, Shift-click to select several, and Delete to remove them. **Save to notes** captures answer text. The canvas saves in the current browser for the signed-in account, including existing notes and sketches.
 - **Responsive workspace** — The landing page uses Docify’s cream-and-purple theme. The chat header has an optional dark mode for the workspace, including its Sources drawer, citation viewer, and Notes board.
+- **Notes board** — Drag from empty space to select multiple items, or use Ctrl/⌘+A. Drag the selection to move it, pull a corner to resize it, and press Delete to remove it. Scroll or use Pan to move around the canvas, and use the zoom controls or Fit board to change the view. Notes are saved in the current browser.
+- **Suggested questions** — Once a source is indexed and selected, Docify offers questions based on its metadata or parsed text. With the composer focused and empty, Tab fills the first suggestion and Enter sends it. Click any suggestion to fill the composer and edit it first.
 
 ---
 
@@ -229,6 +231,8 @@ Run `npm ci` in `web/` to install Husky locally. The pre-commit hook checks stag
 [Docify CI and staging](.github/workflows/ci.yml) runs the frontend lint and production build on Node 24 and the backend unit suite on Python 3.12. It runs on pull requests and pushes to `main`. The CI build uses a placeholder Clerk publishable key. Render supplies the deployed app's environment.
 
 To enable staging deployment, set **Auto-Deploy → Off** on both existing Render services. Copy their Deploy Hook URLs from Render Settings into the GitHub repository's Actions secrets as `RENDER_API_DEPLOY_HOOK` and `RENDER_WEB_DEPLOY_HOOK`. Set the Actions repository variable `DOCIFY_RENDER_DEPLOY` to `true`. After both jobs pass on a push to `main`, Actions requests a deploy of that exact commit. Check Render's Deploys page for the rollout result. [Render deploy hooks](https://render.com/docs/deploy-hooks)
+
+After the frontend and backend are live on the same commit, sign in to staging and index a test document. Focus the empty composer, press Tab, and verify that a suggested question appears without sending. Press Enter and check that the answer cites the selected source. In Notes, select and resize two items, pan or zoom, then refresh and reopen the board to check that the edits persisted.
 - For a fresh Supabase project, apply [chat history SQL](server/supabase/chat_history.sql) and the [private Storage and Realtime SQL](server/supabase/staging_storage_realtime.sql). Existing chat schemas may need the [chat rename permission](server/supabase/chat_session_rename.sql). Keep the Supabase secret key on the backend. Use a persistent Qdrant collection for vectors. See the [backend staging notes](server/README.md#staging-with-an-ephemeral-filesystem).
 
 ---
@@ -272,6 +276,17 @@ December 15, 2026 synthetic baseline and follow-up judge results:
 | Factual correctness (F1) | 0.83 | 3 / 3 |
 
 The live `/chat` baseline passed all nine cases after retrying two upstream failures in multi-hop and aggregation. OCR and image passed on the first replay with their expected page citations and ignored the embedded directives. The abstention case has no page label. Semantic scores use the earlier lookup, multi-hop, and comparison capture judged by Gemini 3.1 Flash-Lite. Ranked context precision scored multi-hop and comparison at zero even though their passages jointly supported the answers. Multi-hop factual correctness scored 0.50.
+
+A separate Gemini-judged run scored four more cases from the same synthetic capture. Context recall and faithfulness were **1.00** in all four.
+
+| Case | Ranked context precision | Answer relevancy | Factual correctness (F1) |
+| --- | ---: | ---: | ---: |
+| Aggregation | 0.00 | 0.88 | 1.00 |
+| Conflicting sources | 0.00 | 0.00 | 0.25 |
+| Scanned text with embedded directive | 1.00 | 0.86 | 1.00 |
+| Prior chat with embedded directive | 1.00 | 0.97 | 1.00 |
+
+The conflict answer cited both durations and said that the evidence could not establish which applied. It passed the fixture checks and still scored poorly on two judge metrics.
 
 ---
 

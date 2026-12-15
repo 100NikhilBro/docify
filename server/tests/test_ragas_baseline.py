@@ -32,6 +32,36 @@ class TestRagasBaseline(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(report["cases"][1]["verifier_evidence"])
 
     @unittest.skipUnless(importlib.util.find_spec("ragas"), "Install requirements-eval.txt to run Ragas metrics.")
+    async def test_wrong_and_missing_pages_score_zero_while_unscorable_cases_are_excluded(self):
+        expected = [["Report.pdf", 2]]
+        rows = [
+            ("wrong_page", "fail", expected, "[Report.pdf, page 9]", [["Report.pdf", 2]]),
+            ("missing_citation", "fail", expected, "A claim without a citation.", []),
+            ("abstention", "pass", [], "The source does not say.", []),
+            ("provider_outage", "service_failure", expected, "", None),
+        ]
+        report = await evaluate_report([
+            {
+                "case": {"name": name, "citations": citations},
+                "outcome": outcome,
+                "checks": {},
+                "answer": answer,
+                "verifier_evidence_pages": evidence,
+            }
+            for name, outcome, citations, answer, evidence in rows
+        ])
+        wrong, missing, abstention, outage = report["cases"]
+        zero = {"precision": 0.0, "recall": 0.0}
+        self.assertEqual(wrong["citations"], zero)
+        self.assertEqual(wrong["verifier_evidence"], {"precision": 1.0, "recall": 1.0})
+        self.assertEqual(missing["citations"], zero)
+        self.assertEqual(missing["verifier_evidence"], zero)
+        for row in (abstention, outage):
+            self.assertIsNone(row["citations"])
+            self.assertIsNone(row["verifier_evidence"])
+        self.assertEqual(report["summary"]["citations"]["scored_cases"], 2)
+
+    @unittest.skipUnless(importlib.util.find_spec("ragas"), "Install requirements-eval.txt to run Ragas metrics.")
     async def test_semantic_errors_are_counted_and_missing_context_is_skipped(self):
         row = {
             "case": {"name": "lookup", "question": "How long is the window?", "citations": []},
