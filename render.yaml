@@ -4,6 +4,7 @@ services:
     runtime: docker
     plan: free
     rootDir: server
+    autoDeployTrigger: "off"
     healthCheckPath: /health
     envVars:
       - key: PORT
@@ -35,6 +36,7 @@ services:
     runtime: node
     plan: free
     rootDir: web
+    autoDeployTrigger: "off"
     buildCommand: npm ci && npm run build
     startCommand: npm run start
     envVars:

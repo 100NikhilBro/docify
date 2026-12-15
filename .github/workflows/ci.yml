@@ -1,0 +1,80 @@
+name: Docify CI and staging
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    env:
+      HUSKY: "0"
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_BASE_API_URL: http://127.0.0.1:7860
+      # Format-valid placeholder for static compilation. No Clerk account is used.
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_ZG9jaWZ5LWNpLmNsZXJrLmFjY291bnRzLmRldiQ
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.14.0"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  backend:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+
+  deploy:
+    name: Trigger Render staging deploys
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DOCIFY_RENDER_DEPLOY == 'true'
+    needs: [frontend, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Deploy the tested commit
+        env:
+          API_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+          WEB_HOOK: ${{ secrets.RENDER_WEB_DEPLOY_HOOK }}
+        run: |
+          if [[ -z "$API_HOOK" || -z "$WEB_HOOK" ]]; then
+            echo "::error::Configure both Render deploy hook secrets before enabling staging deployment."
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 45 --output /dev/null \
+            --request POST --url "$API_HOOK" --url-query "ref=$GITHUB_SHA"
+          curl --fail --silent --show-error --max-time 45 --output /dev/null \
+            --request POST --url "$WEB_HOOK" --url-query "ref=$GITHUB_SHA"

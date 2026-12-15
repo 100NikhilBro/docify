@@ -1,0 +1,5 @@
+git diff --cached --check || exit $?
+
+if ! git diff --cached --quiet -- web/; then
+  npm --prefix web run lint
+fi

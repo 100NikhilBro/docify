@@ -221,6 +221,14 @@ Open `http://localhost:3000` to access the application.
 
 - Run the backend as a Render Docker web service from `server/`, with `/health` as its health check. Set `ALLOWED_ORIGINS` to the frontend URL and `CLERK_JWKS_URL` to the JWKS endpoint for the same Clerk instance as the frontend.
 - Run the frontend as a Render Node web service from `web/`. Build with `npm ci && npm run build`, start with `npm run start`, and set `NEXT_PUBLIC_BASE_API_URL=https://docify-staging-api.onrender.com`.
+
+### Git hooks and staging CI/CD
+
+Run `npm ci` in `web/` to install Husky locally. The pre-commit hook checks staged whitespace and runs the frontend lint when the commit includes files under `web/`.
+
+[Docify CI and staging](.github/workflows/ci.yml) runs the frontend lint and production build on Node 24 and the backend unit suite on Python 3.12. It runs on pull requests and pushes to `main`. The CI build uses a placeholder Clerk publishable key. Render supplies the deployed app's environment.
+
+To enable staging deployment, set **Auto-Deploy → Off** on both existing Render services. Copy their Deploy Hook URLs from Render Settings into the GitHub repository's Actions secrets as `RENDER_API_DEPLOY_HOOK` and `RENDER_WEB_DEPLOY_HOOK`. Set the Actions repository variable `DOCIFY_RENDER_DEPLOY` to `true`. After both jobs pass on a push to `main`, Actions requests a deploy of that exact commit. Check Render's Deploys page for the rollout result. [Render deploy hooks](https://render.com/docs/deploy-hooks)
 - For a fresh Supabase project, apply [chat history SQL](server/supabase/chat_history.sql) and the [private Storage and Realtime SQL](server/supabase/staging_storage_realtime.sql). Existing chat schemas may need the [chat rename permission](server/supabase/chat_session_rename.sql). Keep the Supabase secret key on the backend. Use a persistent Qdrant collection for vectors. See the [backend staging notes](server/README.md#staging-with-an-ephemeral-filesystem).
 
 ---
