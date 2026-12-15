@@ -18,6 +18,16 @@ type Item = {
 };
 type Board = { items: Item[] };
 type Capture = { text: string; source: string };
+type Corner = "nw" | "ne" | "sw" | "se";
+type Gesture = {
+  pointer: number;
+  anchor: Point;
+  item: Item;
+  mode: "draw" | "move" | Corner;
+  dragged: boolean;
+};
+
+const corners: Corner[] = ["nw", "ne", "sw", "se"];
 
 const colors = [
   { name: "Ink", value: "#292625" },
@@ -71,6 +81,22 @@ function bounds(item: Item) {
     [Infinity, Infinity, -Infinity, -Infinity]);
 }
 
+function resizeBox(item: Item, corner: Corner, dx: number, dy: number, height: number): Item {
+  const [left, top, right, bottom] = bounds(item);
+  const minWidth = Math.min(24, right - left);
+  const minHeight = Math.min(24, bottom - top);
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+  const west = corner.endsWith("w");
+  const north = corner.startsWith("n");
+  return {
+    ...item,
+    start: [west ? clamp(left + dx, 0, right - minWidth) : left,
+      north ? clamp(top + dy, 0, bottom - minHeight) : top],
+    end: [west ? right : clamp(right + dx, left + minWidth, 1000),
+      north ? bottom : clamp(bottom + dy, top + minHeight, height)],
+  };
+}
+
 function Geometry({ item }: { item: Item }) {
   const [x, y] = item.start;
   const [endX, endY] = item.end;
@@ -118,7 +144,10 @@ export default function NotesBoard({ account, capture, onClose }: {
   const [saveError, setSaveError] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const gesture = useRef<{ pointer: number; anchor: Point; item: Item; moving: boolean } | null>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const editable = selectedIds.length === 1
+    ? board.items.find((item) => item.id === selectedIds[0] && (item.kind === "box" || item.kind === "text"))
+    : undefined;
   const canvasHeight = board.items.reduce((height, item) => Math.max(height, bounds(item)[3] + 110), 600);
 
   useEffect(() => {
@@ -162,6 +191,7 @@ export default function NotesBoard({ account, capture, onClose }: {
   }
 
   function editText(id: string) {
+    setSelectedIds([id]);
     setEditingId(id);
     requestAnimationFrame(() => {
       editor.current?.focus();
@@ -175,7 +205,7 @@ export default function NotesBoard({ account, capture, onClose }: {
     setEditingId("");
   }
 
-  function point(event: PointerEvent<HTMLDivElement>): Point {
+  function point(event: Pick<PointerEvent<HTMLDivElement>, "currentTarget" | "clientX" | "clientY">): Point {
     const rect = event.currentTarget.getBoundingClientRect();
     return [
       Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 1000),
@@ -190,7 +220,8 @@ export default function NotesBoard({ account, capture, onClose }: {
       addText(start);
       return;
     }
-    const id = (event.target as Element).closest("[data-board-item]")?.getAttribute("data-board-item");
+    const target = event.target as Element;
+    const id = target.closest("[data-board-item]")?.getAttribute("data-board-item");
     const existing = board.items.find((item) => item.id === id);
     if (tool === "select") {
       if (event.shiftKey && existing) {
@@ -200,21 +231,26 @@ export default function NotesBoard({ account, capture, onClose }: {
       setSelectedIds(existing ? [existing.id] : []);
       if (!existing) return;
       setColor(existing.color);
-      gesture.current = { pointer: event.pointerId, anchor: start, item: existing, moving: true };
+      const corner = target.closest<HTMLElement>("[data-resize]")?.dataset.resize as Corner | undefined;
+      gesture.current = { pointer: event.pointerId, anchor: start, item: existing, mode: corner ?? "move", dragged: false };
+      if (!corner) return;
     } else {
       const item: Item = { id: crypto.randomUUID(), kind: tool, color, start, end: start, points: tool === "pen" ? [start] : undefined };
-      gesture.current = { pointer: event.pointerId, anchor: start, item, moving: false };
+      gesture.current = { pointer: event.pointerId, anchor: start, item, mode: "draw", dragged: true };
       setPreview(item);
     }
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
-  function gestureItem(active: NonNullable<typeof gesture.current>, end: Point): Item {
-    if (!active.moving) {
+  function gestureItem(active: Gesture, end: Point): Item {
+    if (active.mode === "draw") {
       const points = active.item.points;
       return { ...active.item, end, points: points && points.length < 2000 ? [...points, end] : points };
     }
     const { item, anchor } = active;
+    if (active.mode !== "move") {
+      return resizeBox(item, active.mode, end[0] - anchor[0], end[1] - anchor[1], canvasHeight);
+    }
     const maxX = item.kind === "text" ? 675 : 1000;
     const maxY = canvasHeight - (item.kind === "text" ? 90 : 0);
     const [left, top, right, bottom] = bounds(item);
@@ -229,12 +265,14 @@ export default function NotesBoard({ account, capture, onClose }: {
     if (!active || active.pointer !== event.pointerId) return;
     gesture.current = null;
     setPreview(null);
-    if (!commit) return;
+    if (!commit || !active.dragged) return;
     const item = gestureItem(active, point(event));
-    if (active.moving) {
+    if (active.mode !== "draw") {
       if (item.start.join() !== active.item.start.join() || item.end.join() !== active.item.end.join()) update(item);
       return;
     }
+    if (item.kind === "box" && (Math.abs(item.end[0] - item.start[0]) < 8
+      || Math.abs(item.end[1] - item.start[1]) < 8)) return;
     if (item.kind !== "pen" && Math.hypot(item.end[0] - item.start[0], item.end[1] - item.start[1]) < 8) return;
     save([...board.items, item]);
     setSelectedIds([item.id]);
@@ -249,6 +287,7 @@ export default function NotesBoard({ account, capture, onClose }: {
     <dialog ref={dialog} aria-labelledby="notes-board-title" onClose={onClose}
       onKeyDown={(event) => {
         if (event.target instanceof HTMLTextAreaElement || event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.key === "F2" && editable) { event.preventDefault(); editText(editable.id); return; }
         if (event.key === "Delete" || event.key === "Backspace") {
           if (selectedIds.length) { event.preventDefault(); removeSelection(); }
           return;
@@ -285,32 +324,55 @@ export default function NotesBoard({ account, capture, onClose }: {
               </button>
             ))}
           </div>
+          <Button type="button" size="sm" variant="outline" disabled={!editable}
+            onClick={() => editable && editText(editable.id)}>Edit text</Button>
           <Button disabled={!selectedIds.length} type="button" size="icon-lg" variant="ghost" aria-label="Delete selection" title="Delete selection (Delete)"
             onClick={removeSelection}><Trash2 /></Button>
         </div>
         {saveError && <p role="alert" className="text-sm text-danger">Browser storage is unavailable. Copy your notes before closing.</p>}
-        <div aria-label="Notes canvas" className={`notes-sketch relative min-h-64 touch-none overflow-hidden rounded-lg border border-border-subtle bg-surface-2 ${tool === "select" ? "cursor-default" : "cursor-crosshair"}`}
+        <div aria-label="Notes canvas" className={`notes-sketch relative min-h-64 w-full touch-none overflow-hidden rounded-lg border border-border-subtle bg-surface-2 ${tool === "select" ? "cursor-default" : "cursor-crosshair"}`}
           style={{ aspectRatio: `1000 / ${canvasHeight}` }}
           onPointerDown={begin}
           onDoubleClick={(event) => {
-            if (tool !== "select") return;
-            const id = document.elementFromPoint(event.clientX, event.clientY)
-              ?.closest("[data-board-item]")?.getAttribute("data-board-item");
-            if (id && board.items.some((item) => item.id === id && item.kind === "text")) editText(id);
+            const target = event.target as Element;
+            if (tool !== "select" || target.closest("textarea, [data-resize]")) return;
+            const id = target.closest("[data-board-item]")?.getAttribute("data-board-item");
+            const item = board.items.find((entry) => entry.id === id);
+            if (item?.kind === "text" || item?.kind === "box") editText(item.id);
+            if (!item) addText(point(event));
           }}
           onPointerMove={(event) => {
             const active = gesture.current;
             if (active?.pointer !== event.pointerId) return;
-            const item = gestureItem(active, point(event));
-            if (!active.moving && item.kind === "pen") active.item = item;
+            const end = point(event);
+            if (!active.dragged) {
+              if (Math.hypot(end[0] - active.anchor[0], end[1] - active.anchor[1]) < 5) return;
+              active.dragged = true;
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }
+            const item = gestureItem(active, end);
+            if (active.mode === "draw" && item.kind === "pen") active.item = item;
             setPreview(item);
           }}
           onPointerUp={(event) => finish(event, true)}
+          onPointerLeave={(event) => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) finish(event, false);
+          }}
           onPointerCancel={(event) => finish(event, false)}
           onLostPointerCapture={(event) => finish(event, false)}>
-          <svg aria-hidden="true" className="absolute inset-0 size-full" viewBox={`0 0 1000 ${canvasHeight}`} preserveAspectRatio="none">
+          <svg className="absolute inset-0 size-full" viewBox={`0 0 1000 ${canvasHeight}`} preserveAspectRatio="none">
             {displayed.filter((item) => item.kind !== "text").map((item) => (
-              <g key={item.id} data-board-item={item.id} style={{ color: visibleColor(item.color) }}>
+              <g key={item.id} data-board-item={item.id} style={{ color: visibleColor(item.color) }}
+                aria-hidden={item.kind !== "box" || undefined} role={item.kind === "box" ? "button" : undefined}
+                aria-label={item.kind === "box" ? item.text?.slice(0, 80) || "Unlabeled box" : undefined}
+                aria-pressed={item.kind === "box" ? selectedIds.includes(item.id) : undefined}
+                tabIndex={item.kind === "box" ? 0 : undefined}
+                onKeyDown={(event) => {
+                  if (item.kind === "box" && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    editText(item.id);
+                  }
+                }}>
                 <Geometry item={item} />
                 {selectedIds.includes(item.id) && (() => {
                   const [left, top, right, bottom] = bounds(item);
@@ -321,33 +383,68 @@ export default function NotesBoard({ account, capture, onClose }: {
               </g>
             ))}
           </svg>
-          {displayed.filter((item) => item.kind === "text").map((item) => {
-            const style = { left: `${item.start[0] / 10}%`, top: `${item.start[1] * 100 / canvasHeight}%`, color: visibleColor(item.color) };
+          {displayed.filter((item) => item.kind === "text" || item.kind === "box").map((item) => {
+            const box = item.kind === "box";
+            const [left, top, right, bottom] = bounds(item);
+            const style = {
+              left: `${left / 10}%`, top: `${top * 100 / canvasHeight}%`,
+              width: `${box ? (right - left) / 10 : 31}%`,
+              height: box ? `${(bottom - top) * 100 / canvasHeight}%` : undefined,
+              color: visibleColor(item.color),
+            };
             if (editingId === item.id) {
-              return <textarea key={item.id} ref={editor} aria-label={item.source || "Edit canvas text"} rows={4}
+              return <textarea key={item.id} ref={editor} aria-label={item.source || (box ? "Edit box text" : "Edit canvas text")} rows={box ? undefined : 4}
                 value={item.text ?? ""} maxLength={20000} style={style}
                 onChange={(event) => update({ ...item, text: event.target.value })}
                 onBlur={() => setEditingId("")}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setEditingId(""); }
+                  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) setEditingId("");
                 }}
-                className="absolute z-10 w-[31%] resize-y rounded border border-accent bg-surface p-1 text-base leading-snug outline-none sm:text-sm" />;
+                className={`absolute z-20 resize-none rounded border border-accent bg-surface p-1 text-base leading-snug outline-none sm:text-sm ${box ? "text-center" : ""}`} />;
             }
+            if (box) return item.text && <div key={item.id} aria-hidden="true" style={style}
+              className="pointer-events-none absolute grid place-items-center overflow-hidden p-1 text-center text-xs leading-snug sm:text-sm">
+              <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{item.text}</span>
+            </div>;
             return <button key={item.id} type="button" data-board-item={item.id}
               aria-pressed={selectedIds.includes(item.id)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") { event.preventDefault(); setSelectedIds([item.id]); editText(item.id); }
               }}
-              className="absolute w-[31%] rounded border border-transparent px-1 py-0.5 text-left text-xs leading-snug wrap-anywhere aria-pressed:border-current sm:text-sm"
+              className="absolute rounded border border-transparent px-1 py-0.5 text-left text-xs leading-snug wrap-anywhere aria-pressed:border-current sm:text-sm"
               style={style}>
               <span className="line-clamp-4 whitespace-pre-wrap">{item.text || "Empty text"}</span>
             </button>;
           })}
+          {tool === "select" && editable?.kind === "box" && !editingId && displayed
+            .filter((item) => item.id === editable.id).map((item) => {
+              const [left, top, right, bottom] = bounds(item);
+              return corners.map((corner) => <button key={corner} type="button" data-board-item={item.id} data-resize={corner}
+                aria-label={`Resize box from ${corner === "nw" ? "top left" : corner === "ne" ? "top right" : corner === "sw" ? "bottom left" : "bottom right"}`}
+                className="absolute z-10 grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded focus-visible:outline-2 focus-visible:outline-accent"
+                style={{
+                  left: `${(corner.endsWith("w") ? left : right) / 10}%`,
+                  top: `${(corner.startsWith("n") ? top : bottom) * 100 / canvasHeight}%`,
+                  cursor: `${corner}-resize`,
+                }}
+                onKeyDown={(event) => {
+                  const shift = event.shiftKey ? 20 : 5;
+                  const delta: Record<string, Point> = {
+                    ArrowLeft: [-shift, 0], ArrowRight: [shift, 0], ArrowUp: [0, -shift], ArrowDown: [0, shift],
+                  };
+                  if (!delta[event.key]) return;
+                  event.preventDefault();
+                  update(resizeBox(item, corner, ...delta[event.key], canvasHeight));
+                }}>
+                <span aria-hidden="true" className="size-3 rounded-[3px] border-2 border-accent bg-surface" />
+              </button>);
+            })}
           {board.items.length === 0 && !preview && (
             <p className="pointer-events-none absolute inset-x-4 top-1/2 -translate-y-1/2 text-center text-sm text-muted">Choose Text, Box, or Arrow to start.</p>
           )}
         </div>
-        <p className="text-xs text-muted">Double-click text to edit. Drag with Select to move an item. Shift-click to select several, then press Delete.</p>
+        <p className="text-xs text-muted">Double-click the canvas to write, or double-click text or a box to edit. Drag a box corner to resize. Shift-click to select several.</p>
         <button className="sr-only focus:not-sr-only" type="button" onClick={() => addText([25, 25])}>Add text using keyboard</button>
       </div>
     </dialog>
