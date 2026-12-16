@@ -3,7 +3,8 @@ import threading
 import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.resources import Resource
@@ -16,12 +17,14 @@ from opentelemetry.trace import StatusCode
 
 from app import tracing
 from app.api import server, upload
+from app.llm import gemini
 
 
 class TestTracing(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {
             "NODE_ENV": "test", "ALLOW_MOCK_AUTH": "true", "SUPABASE_DOCUMENT_BUCKET": "",
+            "DOCIFY_LANGFUSE_CAPTURE_PROMPTS": "false", "DOCIFY_LANGFUSE_ENVIRONMENT": "",
         }))
 
     def tracer(self, exporter, sampling=ALWAYS_ON, *, batched=False):
@@ -101,6 +104,35 @@ class TestTracing(unittest.TestCase):
             with tracing.trace_stage("chat.retrieve"):
                 pass
         self.assertEqual(exporter.get_finished_spans(), ())
+
+    def test_prompt_capture_is_opt_in_and_masks_common_credentials(self):
+        exporter = InMemorySpanExporter()
+        self.tracer(exporter)
+        question = "Explain warranty for test@example.com token=private-token"
+        payload = SimpleNamespace(
+            prompt_feedback=None, candidates=[], text="private answer",
+            usage_metadata=SimpleNamespace(prompt_token_count=20, candidates_token_count=7, thoughts_token_count=3),
+        )
+        models = SimpleNamespace(generate_content=AsyncMock(return_value=payload))
+
+        async def fixture_stream(*_args, **_kwargs):
+            yield await gemini.generate_answer_async("private assembled prompt")
+
+        with (
+            patch.dict("os.environ", {"DOCIFY_LANGFUSE_CAPTURE_PROMPTS": "true", "DOCIFY_LANGFUSE_ENVIRONMENT": "staging"}),
+            patch.object(server, "stream_question", fixture_stream),
+            patch.object(gemini, "get_genai_client", return_value=SimpleNamespace(aio=SimpleNamespace(models=models))),
+            TestClient(server.app) as client,
+        ):
+            response = client.post("/chat", json={"question": question}, headers={"Authorization": "Bearer mock_owner"})
+            self.assertEqual(response.status_code, 200)
+        generation, root = exporter.get_finished_spans()
+        self.assertEqual(root.attributes["langfuse.environment"], "staging")
+        self.assertEqual(root.attributes["langfuse.observation.input"], '{"question": "Explain warranty for [redacted] [redacted]"}')
+        self.assertEqual(generation.attributes["langfuse.observation.type"], "generation")
+        self.assertEqual(generation.attributes["langfuse.observation.model.name"], gemini.GEMINI_MODEL)
+        self.assertEqual(generation.attributes["langfuse.observation.usage_details"], '{"input": 20, "output": 10}')
+        self.assertNotIn("private", str(dict(generation.attributes)))
 
     def test_real_http_export_serializes_only_explicit_span_data(self):
         requests = []

@@ -6,6 +6,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import { ArrowUp, Check, NotebookPen, Pencil, X } from "lucide-react";
 import { API_BASE } from "../lib/api-base";
 import { CHAT_STREAM_TYPE, readChatStream } from "../lib/chat-stream";
+import { nextQuestions, questionKey } from "../lib/follow-up";
 import NotesBoard from "./NotesBoard";
 import MarkdownRenderer from "./MarkdownRenderer";
 import FileUpload from "./FileUpload";
@@ -36,7 +37,8 @@ export default function ChatInterface() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState("");
   const [lastIndexed, setLastIndexed] = useState<{ file: string; revision: number }>();
-  const [documentQuestions, setDocumentQuestions] = useState<{ owner: string; file: string; revision: number; questions: string[] }>();
+  const [documentQuestions, setDocumentQuestions] = useState<{ owner: string; file: string; revision: number; topics: string[] }>();
+  const [seenQuestions, setSeenQuestions] = useState<Record<string, string[]>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingSessions, setIsLoadingSessions] = useState(false);
@@ -279,6 +281,11 @@ export default function ChatInterface() {
         return;
       }
       if (!response.ok) throw new Error("Failed to get response");
+      if (suggestionScope && suggestions.length) {
+        const seen = [...new Set([...(seenQuestions[suggestionScope] ?? []), ...suggestions.map(questionKey)])];
+        setSeenQuestions((current) => ({ ...current, [suggestionScope]: seen }));
+        try { sessionStorage.setItem(suggestionScope, JSON.stringify(seen)); } catch { /* tab memory remains available */ }
+      }
 
       let assistantMessage = "";
 
@@ -316,11 +323,24 @@ export default function ChatInterface() {
   const indexedSelection = selectedFiles.filter((file) => uploadedFiles.includes(file));
   const suggestedFile = lastIndexed && indexedSelection.includes(lastIndexed.file) ? lastIndexed.file : indexedSelection.at(-1);
   const suggestionRevision = lastIndexed?.file === suggestedFile ? lastIndexed?.revision ?? 0 : 0;
-  const suggestions = userId && suggestedFile
-    ? documentQuestions?.owner === userId && documentQuestions.file === suggestedFile && documentQuestions.revision === suggestionRevision
-      ? documentQuestions.questions
-      : [`Summarize the key points in ${suggestedFile}.`]
+  const suggestionScope = userId && suggestedFile ? JSON.stringify(["docify-follow-up", userId, suggestedFile]) : null;
+  const asked = messages.filter(({ role }) => role === "user").map(({ content }) => content);
+  const topics = documentQuestions?.owner === userId && documentQuestions?.file === suggestedFile
+    && documentQuestions?.revision === suggestionRevision ? documentQuestions.topics : [];
+  const suggestions = suggestionScope && suggestedFile && seenQuestions[suggestionScope]
+    ? nextQuestions(suggestedFile, topics, asked, seenQuestions[suggestionScope])
     : [];
+
+  useEffect(() => {
+    if (!suggestionScope) return;
+    let seen: string[] = [];
+    try {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(suggestionScope) ?? "[]");
+      if (Array.isArray(saved)) seen = saved.filter((value): value is string => typeof value === "string");
+    } catch { /* tab storage is optional */ }
+    queueMicrotask(() => setSeenQuestions((current) => suggestionScope in current
+      ? current : { ...current, [suggestionScope]: seen }));
+  }, [suggestionScope]);
 
   useEffect(() => {
     if (!userId || !suggestedFile) return;
@@ -336,9 +356,9 @@ export default function ChatInterface() {
           signal: controller.signal,
         });
         if (!response.ok) return;
-        const data = await response.json() as { questions?: string[] };
-        if (!controller.signal.aborted && data.questions?.length) {
-          setDocumentQuestions({ owner, file, revision: suggestionRevision, questions: data.questions });
+        const data = await response.json() as { topics?: string[] };
+        if (!controller.signal.aborted && Array.isArray(data.topics)) {
+          setDocumentQuestions({ owner, file, revision: suggestionRevision, topics: data.topics });
         }
       } catch {
         // The source-specific summary prompt remains available.

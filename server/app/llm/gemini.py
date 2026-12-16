@@ -9,6 +9,7 @@ from httpx import NetworkError, TimeoutException
 
 from app.genai_client import get_genai_client
 from app.config_env import get_groq_api_key
+from app.tracing import record_token_usage, trace_generation
 
 
 logger = logging.getLogger("docify.llm")
@@ -149,14 +150,25 @@ def groq_generate(prompt):
 
 
 async def groq_generate_async(prompt):
-    response = await get_async_groq_client().chat.completions.create(
-        model=GROQ_MODEL,
-        messages=_fallback_messages(prompt),
-        temperature=0.6,
-        max_completion_tokens=8192,
-    )
+    with trace_generation(GROQ_MODEL, "groq") as span:
+        response = await get_async_groq_client().chat.completions.create(
+            model=GROQ_MODEL,
+            messages=_fallback_messages(prompt),
+            temperature=0.6,
+            max_completion_tokens=8192,
+        )
+        usage = getattr(response, "usage", None)
+        record_token_usage(span, getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None))
+        return _check_groq_choice(response.choices[0]).message.content or ""
 
-    return _check_groq_choice(response.choices[0]).message.content or ""
+
+def record_gemini_usage(span, response):
+    usage = getattr(response, "usage_metadata", None)
+    output = getattr(usage, "candidates_token_count", None)
+    thoughts = getattr(usage, "thoughts_token_count", None)
+    if thoughts is not None:
+        output = (output or 0) + thoughts
+    record_token_usage(span, getattr(usage, "prompt_token_count", None), output)
 
 
 def generate_answer(prompt: str, image_paths: list = None, *, response_schema=None):
@@ -241,8 +253,10 @@ async def generate_answer_async(
     )
     for attempt in range(2):
         try:
-            response = await get_genai_client().aio.models.generate_content(model=model, contents=contents, config=config)
-            return _checked_text(response)
+            with trace_generation(model, "gemini") as span:
+                response = await get_genai_client().aio.models.generate_content(model=model, contents=contents, config=config)
+                record_gemini_usage(span, response)
+                return _checked_text(response)
         except Exception as error:
             if not should_fallback(error):
                 raise
@@ -262,14 +276,16 @@ async def stream_answer_async(prompt: str, image_paths: list = None):
     config = _generation_config()
     for attempt in range(2):
         try:
-            response = await get_genai_client().aio.models.generate_content_stream(
-                model=GEMINI_MODEL, contents=contents, config=config,
-            )
-            async for chunk in response:
-                text = _checked_text(chunk)
-                if text:
-                    started = True
-                    yield text
+            with trace_generation(GEMINI_MODEL, "gemini") as span:
+                response = await get_genai_client().aio.models.generate_content_stream(
+                    model=GEMINI_MODEL, contents=contents, config=config,
+                )
+                async for chunk in response:
+                    record_gemini_usage(span, chunk)
+                    text = _checked_text(chunk)
+                    if text:
+                        started = True
+                        yield text
             return
         except Exception as error:
             if started or not should_fallback(error):
@@ -281,16 +297,18 @@ async def stream_answer_async(prompt: str, image_paths: list = None):
                 raise
             logger.warning("Gemini async streaming failed; trying Groq: %s", type(error).__name__)
 
-    stream = await get_async_groq_client().chat.completions.create(
-        model=GROQ_MODEL,
-        messages=_fallback_messages(prompt),
-        temperature=0.6,
-        max_completion_tokens=8192,
-        stream=True,
-    )
-
-    async for chunk in stream:
-        if chunk.choices:
-            content = _check_groq_choice(chunk.choices[0]).delta.content
-            if content:
-                yield content
+    with trace_generation(GROQ_MODEL, "groq") as span:
+        stream = await get_async_groq_client().chat.completions.create(
+            model=GROQ_MODEL,
+            messages=_fallback_messages(prompt),
+            temperature=0.6,
+            max_completion_tokens=8192,
+            stream=True,
+        )
+        async for chunk in stream:
+            usage = getattr(getattr(chunk, "x_groq", None), "usage", None)
+            record_token_usage(span, getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None))
+            if chunk.choices:
+                content = _check_groq_choice(chunk.choices[0]).delta.content
+                if content:
+                    yield content

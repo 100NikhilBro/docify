@@ -27,7 +27,7 @@ from app.api.auth import get_current_user
 from app.api.cors import configure_cors
 from app.api.request_logging import HEADER, RequestLoggingMiddleware
 from app.logging_utils import get_logger, log_event, log_exception
-from app.tracing import mark_trace_error
+from app.tracing import mark_trace_error, record_chat_prompt
 from app.vectorstore.supabase_client import (
     CHAT_STORAGE_UNAVAILABLE,
     ChatStorageUnavailable,
@@ -124,6 +124,7 @@ async def chat(
         if pending_artifact(Path(BASE_DIR, "data", "parsed", user_id), filename).is_file():
             raise HTTPException(status_code=409, detail="A selected document is not indexed yet. Check its upload status and try again.")
 
+    record_chat_prompt(request.question)
     log_event(
         logger, "chat.accepted", has_session=session_id is not None,
         selected_file_count=len(selected_files), question_chars=len(request.question),
@@ -381,21 +382,21 @@ async def get_file_questions(filename: str, user_id: str = Depends(get_current_u
         stop_words = {"about", "after", "before", "could", "document", "every", "first", "other", "should",
                       "their", "there", "these", "those", "through", "under", "using", "which", "while", "would"}
         words = re.findall(r"[^\W\d_]{5,30}", sample.casefold())
-        topics = [word for word, _ in Counter(word for word in words if word not in stop_words).most_common(2)]
+        topics = [word for word, _ in Counter(word for word in words if word not in stop_words).most_common(6)]
     title = safe_filename[:160]
-    questions = []
+    labels = {}
     for topic in topics[:12]:
         if not isinstance(topic, str):
             continue
         label = " ".join(topic.split())
-        if 1 <= len(label) <= 80 and all(char not in label for char in "?<>"):
-            question = f"What does {title} say about {label}?"
-            if question not in questions:
-                questions.append(question)
-        if len(questions) == 2:
+        if 1 <= len(label) <= 80 and any(char.isalnum() for char in label) and all(char not in label for char in "?<>"):
+            labels.setdefault(label.casefold(), label)
+        if len(labels) == 6:
             break
+    labels = list(labels.values())
+    questions = [f"What does {title} say about {label}?" for label in labels[:2]]
     questions.append(f"Summarize the key points in {title}.")
     if len(questions) < 3:
         questions.append(f"What are the main conclusions in {title}?")
-    return {"questions": questions}
+    return {"questions": questions, "topics": labels}
 

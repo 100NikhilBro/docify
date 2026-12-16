@@ -105,7 +105,7 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 - **Notes canvas** — Open **Notes** to write directly on the canvas, draw with a freehand pen, and add boxes or arrows. Use Select to move an item, Shift-click to select several, and Delete to remove them. **Save to notes** captures answer text. The canvas saves in the current browser for the signed-in account, including existing notes and sketches.
 - **Responsive workspace** — The landing page uses Docify’s cream-and-purple theme. The chat header has an optional dark mode for the workspace, including its Sources drawer, citation viewer, and Notes board.
 - **Notes board** — Drag from empty space to select multiple items, or use Ctrl/⌘+A. Drag the selection to move it, pull a corner to resize it, and press Delete to remove it. Scroll or use Pan to move around the canvas, and use the zoom controls or Fit board to change the view. Notes are saved in the current browser.
-- **Suggested questions** — Once a source is indexed and selected, Docify offers questions based on its metadata or parsed text. With the composer focused and empty, Tab fills the first suggestion and Enter sends it. Click any suggestion to fill the composer and edit it first.
+- **Suggested questions** — Docify uses the selected document’s topics and the latest question to rank follow-ups. Questions already asked or retired after a turn are skipped within the browser tab. With the composer focused and empty, Tab fills the first suggestion and Enter sends it. Click any suggestion to edit it first.
 
 ---
 
@@ -260,7 +260,7 @@ Docify writes structured JSON events to Render logs. API responses include a ser
 
 ### Langfuse and Ragas
 
-- **Langfuse** measures workflow latency and errors. Create a Hobby project, add its keys to the backend, match the project region, and start with 5% sampling. Exports contain workflow metadata only. [Langfuse setup](server/README.md#optional-langfuse-cloud-tracing)
+- **Langfuse** shows request timings, errors, model calls, and reported token usage. Prompt inspection is an optional staging setting. [Langfuse setup](server/README.md#optional-langfuse-cloud-tracing)
 - **Ragas** measures answer and retrieval quality on synthetic cases. Install `server/requirements-eval.txt` in a Python 3.12 virtual environment. Page scoring runs locally. The optional Gemini judge uses free-tier quota when configured with a free-tier project. [Ragas setup and commands](server/README.md#offline-ragas-evaluation)
 
 December 15, 2026 synthetic baseline and follow-up judge results:

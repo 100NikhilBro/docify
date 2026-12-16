@@ -1,7 +1,9 @@
-"""Opt-in, content-free tracing through a private OpenTelemetry provider."""
+"""Sampled tracing through a private OpenTelemetry provider."""
 
+import json
 import logging
 import os
+import re
 from base64 import b64encode
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -21,6 +23,13 @@ logger = get_logger("docify.tracing")
 _tracer = ContextVar("docify_tracer", default=None)
 _HOSTS = {"eu": "https://cloud.langfuse.com", "us": "https://us.cloud.langfuse.com"}
 _ROUTES = {"/chat": "chat", "/upload": "upload", "/upload/youtube": "upload.youtube"}
+_PROMPT_REDACTIONS = (
+    r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+    r"https?://[^\s<>]+",
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]+",
+    r"\b(?:sk[-_]|sb_secret_|gh[pousr]_|AIza)[\w-]{8,}",
+    r"\b(?:password|api[_ -]?key|token|secret)[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+)
 
 
 @lru_cache(maxsize=1)
@@ -76,9 +85,12 @@ def request_span(method, path, correlation_id):
         yield None
         return
 
+    attributes = {"http.request.method": "POST", "http.route": path, "docify.request_id": correlation_id}
+    if environment := os.getenv("DOCIFY_LANGFUSE_ENVIRONMENT", "").strip():
+        attributes["langfuse.environment"] = environment[:40]
     with tracer.start_as_current_span(
         operation, context=Context(),
-        attributes={"http.request.method": "POST", "http.route": path, "docify.request_id": correlation_id},
+        attributes=attributes,
         kind=trace.SpanKind.SERVER, record_exception=False, set_status_on_exception=False,
     ) as span:
         token = _tracer.set(tracer if span.is_recording() else None)
@@ -92,17 +104,20 @@ def request_span(method, path, correlation_id):
 
 
 @contextmanager
-def trace_stage(name):
-    """Measure an internal stage using a fixed name and no application data."""
+def trace_stage(name, *, attributes=None):
+    """Measure an internal stage with explicitly supplied attributes."""
     tracer = _tracer.get()
     if tracer is None:
-        yield
+        yield None
         return
+    environment = os.getenv("DOCIFY_LANGFUSE_ENVIRONMENT", "").strip()
+    if environment:
+        attributes = {**(attributes or {}), "langfuse.environment": environment[:40]}
     with tracer.start_as_current_span(
-        name, record_exception=False, set_status_on_exception=False,
+        name, attributes=attributes, record_exception=False, set_status_on_exception=False,
     ) as span:
         try:
-            yield
+            yield span
         except Exception:
             span.set_status(trace.StatusCode.ERROR)
             raise
@@ -111,3 +126,28 @@ def trace_stage(name):
 def mark_trace_error():
     if _tracer.get() is not None:
         trace.get_current_span().set_status(trace.StatusCode.ERROR)
+
+
+def record_chat_prompt(question):
+    if _tracer.get() is None or os.getenv("DOCIFY_LANGFUSE_CAPTURE_PROMPTS", "").strip().lower() != "true":
+        return
+    for pattern in _PROMPT_REDACTIONS:
+        question = re.sub(pattern, "[redacted]", question, flags=re.IGNORECASE)
+    trace.get_current_span().set_attribute("langfuse.observation.input", json.dumps({"question": question[:2000]}))
+
+
+def trace_generation(model, provider):
+    return trace_stage(f"llm.{provider}", attributes={
+        "langfuse.observation.type": "generation",
+        "langfuse.observation.model.name": model,
+        "langfuse.observation.metadata.provider": provider,
+    })
+
+
+def record_token_usage(span, input_count, output_count):
+    if span is None:
+        return
+    usage = {key: value for key, value in (("input", input_count), ("output", output_count))
+             if isinstance(value, int) and value >= 0}
+    if usage:
+        span.set_attribute("langfuse.observation.usage_details", json.dumps(usage))
