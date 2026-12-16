@@ -260,8 +260,10 @@ Docify writes structured JSON events to Render logs. API responses include a ser
 
 ### Langfuse and Ragas
 
-- **Langfuse** shows request timings, errors, model calls, and reported token usage. Prompt inspection is an optional staging setting. [Langfuse setup](server/README.md#optional-langfuse-cloud-tracing)
-- **Ragas** measures answer and retrieval quality on synthetic cases. Install `server/requirements-eval.txt` in a Python 3.12 virtual environment. Page scoring runs locally. The optional Gemini judge uses free-tier quota when configured with a free-tier project. [Ragas setup and commands](server/README.md#offline-ragas-evaluation)
+| Tool | Use it to | Setup |
+| --- | --- | --- |
+| Langfuse | Inspect sampled request latency, errors, model calls, and reported token usage. Optional staging prompt capture shows the submitted question. | [Render backend settings](server/README.md#optional-langfuse-cloud-tracing) |
+| Ragas | Score citations and retrieved evidence locally. Optionally use Gemini to judge answer quality on synthetic cases. | [Evaluation setup and commands](server/README.md#offline-ragas-evaluation) |
 
 December 15, 2026 synthetic baseline and follow-up judge results:
 
@@ -304,6 +306,7 @@ python -m unittest discover -s tests -v
 ```bash
 cd web
 npm run lint
+node --test tests/follow-up.test.mjs
 npm run build
 ```
 

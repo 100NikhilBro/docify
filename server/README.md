@@ -16,21 +16,23 @@ Search for the returned ID in Render's logs. The backend Docker command disables
 
 ## Optional Langfuse Cloud tracing
 
-Create a Langfuse Hobby project, then set these values in the **backend** environment. Keep both project keys in Render's environment settings.
+Create a Langfuse Hobby project and configure these variables on the Render **backend**.
 
-```env
-DOCIFY_LANGFUSE_ENABLED=true
-DOCIFY_LANGFUSE_REGION=eu
-DOCIFY_TRACE_SAMPLE_RATE=0.05
-LANGFUSE_PUBLIC_KEY=
-LANGFUSE_SECRET_KEY=
-```
+| Variable | Value | Purpose |
+| --- | --- | --- |
+| `DOCIFY_LANGFUSE_ENABLED` | `true` | Enables tracing. Defaults to off. |
+| `DOCIFY_LANGFUSE_REGION` | `eu` or `us` | Matches your Langfuse project region. |
+| `LANGFUSE_PUBLIC_KEY` | Project public key | Identifies the project. |
+| `LANGFUSE_SECRET_KEY` | Project secret key | Authenticates trace exports. |
+| `DOCIFY_TRACE_SAMPLE_RATE` | `0.05` | Samples about 5% of eligible requests and retains their child spans. Use `1` briefly for a smoke test, or `0` to disable exports. |
+| `DOCIFY_LANGFUSE_ENVIRONMENT` | `staging` | Labels traces from the staging backend. |
+| `DOCIFY_LANGFUSE_CAPTURE_PROMPTS` | `false` by default | Set to `true` for synthetic staging prompts. |
 
-Use `eu` or `us` to match your project. Tracing is off by default. A sample rate of `0.05` samples about 5% of eligible requests and keeps their child spans together. Use `0` to disable exports or `1` for a short staging smoke test. Return to the low rate after checking the trace. Langfuse counts spans toward the [Hobby allowance](https://langfuse.com/pricing), so monitor project usage.
+Spans count toward the [Langfuse Hobby allowance](https://langfuse.com/pricing).
 
 The workflow traces cover `POST /chat`, `POST /upload`, and `POST /upload/youtube`. They record request IDs, HTTP status, completion, stage timings, and failures. Async Gemini and Groq calls add generation observations with provider, model, and token usage when the provider reports it. Langfuse can estimate costs for models it recognizes.
 
-Set `DOCIFY_LANGFUSE_ENVIRONMENT=staging` to label the staging backend. To inspect synthetic staging questions, set `DOCIFY_LANGFUSE_CAPTURE_PROMPTS=true` and open the sampled `chat` trace's root input. Capture is off by default. When enabled, the backend truncates the submitted question to 2,000 characters after masking common emails, URLs, and credentials. Free-form text can still contain private information. Leave capture off for customer traffic unless your data policy explicitly permits it. Answers, retrieved passages, assembled model prompts, and account IDs are excluded from the export.
+When prompt capture is enabled, the root input contains up to 2,000 characters of the submitted question after masking common emails, URLs, and credentials. Free-form text can still contain private information. Leave capture off for customer traffic unless your data policy explicitly permits it.
 
 Exports run in a bounded background queue. Chat and uploads continue if the collector is unavailable. For a staging smoke test, send a question about a synthetic document and check Langfuse for the `chat` trace and its child spans. Match the trace's `docify.request_id` with the API's `X-Request-ID` header. [Langfuse OTLP ingestion](https://langfuse.com/docs/api-and-data-platform/features/public-api)
 
