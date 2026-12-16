@@ -6,7 +6,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import { ArrowUp, Check, NotebookPen, Pencil, X } from "lucide-react";
 import { API_BASE } from "../lib/api-base";
 import { CHAT_STREAM_TYPE, readChatStream } from "../lib/chat-stream";
-import { nextQuestions, questionKey } from "../lib/follow-up";
+import { chatSourceFiles, conversationQuestions, questionKey } from "../lib/follow-up";
 import NotesBoard from "./NotesBoard";
 import MarkdownRenderer from "./MarkdownRenderer";
 import FileUpload from "./FileUpload";
@@ -33,11 +33,12 @@ export default function ChatInterface() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
-  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const [sourceSelections, setSourceSelections] = useState<Record<string, string[] | null>>({});
+  const [historySession, setHistorySession] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState("");
-  const [lastIndexed, setLastIndexed] = useState<{ file: string; revision: number }>();
-  const [documentQuestions, setDocumentQuestions] = useState<{ owner: string; file: string; revision: number; topics: string[] }>();
+  const [indexRevision, setIndexRevision] = useState(0);
+  const [documentQuestions, setDocumentQuestions] = useState<{ scope: string; topics: Record<string, string[]> }>();
   const [seenQuestions, setSeenQuestions] = useState<Record<string, string[]>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -65,24 +66,6 @@ export default function ChatInterface() {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
-
-  // Automatically close active session if its related file was deleted
-  useEffect(() => {
-    if (currentSessionId && sessions.length > 0 && uploadedFiles.length > 0) {
-      const activeSession = sessions.find((s) => s.id === currentSessionId);
-      if (
-        activeSession &&
-        activeSession.filename &&
-        !uploadedFiles.includes(activeSession.filename)
-      ) {
-        const reset = setTimeout(() => {
-          setCurrentSessionId(null);
-          setMessages([]);
-        }, 0);
-        return () => clearTimeout(reset);
-      }
-    }
-  }, [sessions, uploadedFiles, currentSessionId]);
 
   const hasLoadedInitialRef = useRef(false);
   const isSendingRef = useRef(false);
@@ -159,10 +142,10 @@ export default function ChatInterface() {
           if (response.status === 503) setStorageMessage(HISTORY_UNAVAILABLE);
           if (response.ok) {
             const data: Message[] = await response.json();
-            if (!controller.signal.aborted) setMessages(data.map((m) => ({
-              role: m.role,
-              content: m.content
-            })));
+            if (!controller.signal.aborted) {
+              setMessages(data.map(({ role, content }) => ({ role, content })));
+              setHistorySession(currentSessionId);
+            }
           }
         } catch (err) {
           if (!controller.signal.aborted) console.error("Error fetching messages:", err);
@@ -176,7 +159,7 @@ export default function ChatInterface() {
   }, [currentSessionId, isLoaded, userId, getToken]);
 
   // Create a new session manually
-  const handleCreateSession = async (title: string = "New Conversation", filename: string | null = null) => {
+  const handleCreateSession = async (title: string = "New Conversation", files: string[] = []) => {
     if (isCreatingSession || !userId) return null;
     setIsCreatingSession(true);
     try {
@@ -190,11 +173,16 @@ export default function ChatInterface() {
       const response = await fetch(`${API_BASE}/chat/sessions`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ title, filename }),
+        body: JSON.stringify({ title, filename: files[0] ?? null }),
       });
       if (response.ok) {
         const data = await response.json();
         setSessions((prev) => [data, ...prev]);
+        const newScope = JSON.stringify(["docify-chat-sources", userId, data.id]);
+        setSourceSelections((current) => ({ ...current, [newScope]: files }));
+        try { sessionStorage.setItem(newScope, JSON.stringify(files)); } catch { /* optional storage */ }
+        setMessages([]);
+        setHistorySession(data.id);
         setCurrentSessionId(data.id);
         setStorageMessage(null);
         return data;
@@ -211,7 +199,7 @@ export default function ChatInterface() {
 
   const sendMessage = async (overrideQuestion?: string) => {
     const questionToSend = overrideQuestion || question;
-    if (!questionToSend.trim() || isSendingRef.current || isLoadingMessages || isCreatingSession || isRenaming) return;
+    if (!questionToSend.trim() || isSendingRef.current || historyPending || isLoadingMessages || isCreatingSession || isRenaming) return;
 
     let sessionId = currentSessionId;
     setStorageMessage(null);
@@ -229,8 +217,7 @@ export default function ChatInterface() {
       // Auto-create session if none active
       if (!sessionId) {
         const title = questionToSend.slice(0, 30) + (questionToSend.length > 30 ? "..." : "");
-        const primaryFile = selectedFiles.length > 0 ? selectedFiles[0] : null;
-        const newSession = await handleCreateSession(title, primaryFile);
+        const newSession = await handleCreateSession(title, selectedFiles);
         if (!newSession) {
           if (!overrideQuestion) setQuestion(questionToSend);
           return;
@@ -281,10 +268,11 @@ export default function ChatInterface() {
         return;
       }
       if (!response.ok) throw new Error("Failed to get response");
-      if (suggestionScope && suggestions.length) {
-        const seen = [...new Set([...(seenQuestions[suggestionScope] ?? []), ...suggestions.map(questionKey)])];
-        setSeenQuestions((current) => ({ ...current, [suggestionScope]: seen }));
-        try { sessionStorage.setItem(suggestionScope, JSON.stringify(seen)); } catch { /* tab memory remains available */ }
+      if (userId && suggestions.length) {
+        const key = JSON.stringify(["docify-chat-follow-ups", userId, sessionId]);
+        const seen = [...new Set([...(seenQuestions[suggestionScope ?? ""] ?? []), ...suggestions.map(questionKey)])];
+        setSeenQuestions((current) => ({ ...current, [key]: seen }));
+        try { sessionStorage.setItem(key, JSON.stringify(seen)); } catch { /* optional storage */ }
       }
 
       let assistantMessage = "";
@@ -320,56 +308,83 @@ export default function ChatInterface() {
   };
 
   const busy = isLoading || isStreaming || isCreatingSession || isRenaming;
-  const indexedSelection = selectedFiles.filter((file) => uploadedFiles.includes(file));
-  const suggestedFile = lastIndexed && indexedSelection.includes(lastIndexed.file) ? lastIndexed.file : indexedSelection.at(-1);
-  const suggestionRevision = lastIndexed?.file === suggestedFile ? lastIndexed?.revision ?? 0 : 0;
-  const suggestionScope = userId && suggestedFile ? JSON.stringify(["docify-follow-up", userId, suggestedFile]) : null;
-  const asked = messages.filter(({ role }) => role === "user").map(({ content }) => content);
-  const topics = documentQuestions?.owner === userId && documentQuestions?.file === suggestedFile
-    && documentQuestions?.revision === suggestionRevision ? documentQuestions.topics : [];
-  const suggestions = suggestionScope && suggestedFile && seenQuestions[suggestionScope]
-    ? nextQuestions(suggestedFile, topics, asked, seenQuestions[suggestionScope])
+  const historyPending = currentSessionId !== historySession && currentSessionId !== null;
+  const sourceScope = userId ? JSON.stringify(["docify-chat-sources", userId, currentSessionId]) : null;
+  const suggestionScope = userId ? JSON.stringify(["docify-chat-follow-ups", userId, currentSessionId]) : null;
+  const activeMessages = historyPending ? [] : messages;
+  const rememberedSources = sourceScope ? sourceSelections[sourceScope] : undefined;
+  const sessionFile = sessions.find(({ id }) => id === currentSessionId)?.filename;
+  const selectedFiles = chatSourceFiles(uploadedFiles, rememberedSources, activeMessages, sessionFile);
+  const fileScope = JSON.stringify([suggestionScope, selectedFiles, indexRevision]);
+  const topics = documentQuestions?.scope === fileScope ? documentQuestions.topics : {};
+  const suggestions = suggestionScope && !historyPending && seenQuestions[suggestionScope]
+    ? conversationQuestions(selectedFiles, topics, activeMessages, seenQuestions[suggestionScope])
     : [];
 
-  useEffect(() => {
-    if (!suggestionScope) return;
-    let seen: string[] = [];
-    try {
-      const saved: unknown = JSON.parse(sessionStorage.getItem(suggestionScope) ?? "[]");
-      if (Array.isArray(saved)) seen = saved.filter((value): value is string => typeof value === "string");
-    } catch { /* tab storage is optional */ }
-    queueMicrotask(() => setSeenQuestions((current) => suggestionScope in current
-      ? current : { ...current, [suggestionScope]: seen }));
-  }, [suggestionScope]);
+  function setSelectedFiles(update: React.SetStateAction<string[]>) {
+    if (!sourceScope) return;
+    setSourceSelections((current) => {
+      const previous = current[sourceScope] ?? selectedFiles;
+      const next = typeof update === "function" ? update(previous) : update;
+      return { ...current, [sourceScope]: next };
+    });
+  }
 
   useEffect(() => {
-    if (!userId || !suggestedFile) return;
+    for (const [key, files] of Object.entries(sourceSelections)) {
+      if (files === null) continue;
+      try { sessionStorage.setItem(key, JSON.stringify(files)); } catch { /* optional storage */ }
+    }
+  }, [sourceSelections]);
+
+  useEffect(() => {
+    if (!sourceScope || !suggestionScope) return;
+    function readList(key: string) {
+      try {
+        const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? "null");
+        return Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string") : null;
+      } catch { return null; }
+    }
+    const files = readList(sourceScope);
+    const seen = readList(suggestionScope) ?? [];
+    queueMicrotask(() => {
+      setSourceSelections((current) => sourceScope in current ? current : { ...current, [sourceScope]: files });
+      setSeenQuestions((current) => suggestionScope in current ? current : { ...current, [suggestionScope]: seen });
+    });
+  }, [sourceScope, suggestionScope]);
+
+  useEffect(() => {
+    const [, files] = JSON.parse(fileScope) as [string | null, string[]];
+    if (!userId || !files.length || historyPending) return;
     const controller = new AbortController();
-    const file = suggestedFile;
-    const owner = userId;
     async function loadQuestions() {
       try {
         const token = await getToken();
         if (!token || controller.signal.aborted) return;
-        const response = await fetch(`${API_BASE}/files/questions?${new URLSearchParams({ filename: file })}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const data = await response.json() as { topics?: string[] };
-        if (!controller.signal.aborted && Array.isArray(data.topics)) {
-          setDocumentQuestions({ owner, file, revision: suggestionRevision, topics: data.topics });
+        const entries = await Promise.allSettled(files.map(async (file) => {
+          const response = await fetch(`${API_BASE}/files/questions?${new URLSearchParams({ filename: file })}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          const data: { topics?: string[] } = response.ok ? await response.json() : {};
+          return [file, Array.isArray(data.topics) ? data.topics : []] as const;
+        }));
+        if (!controller.signal.aborted) {
+          setDocumentQuestions({
+            scope: fileScope,
+            topics: Object.fromEntries(entries.flatMap((entry) => entry.status === "fulfilled" ? [entry.value] : [])),
+          });
         }
       } catch {
-        // The source-specific summary prompt remains available.
+        // Source-specific suggestions remain available without topic metadata.
       }
     }
     void loadQuestions();
     return () => controller.abort();
-  }, [getToken, suggestedFile, suggestionRevision, userId]);
+  }, [getToken, fileScope, historyPending, userId]);
 
-  const handleIndexed = useCallback((file: string) => {
-    setLastIndexed((last) => ({ file, revision: (last?.revision ?? 0) + 1 }));
+  const handleIndexed = useCallback(() => {
+    setIndexRevision((revision) => revision + 1);
   }, []);
 
   function fillQuestion(suggestion: string) {
@@ -462,7 +477,8 @@ export default function ChatInterface() {
           <div className="p-3 flex-shrink-0">
             <button
               onClick={() => {
-                handleCreateSession("New Conversation", selectedFiles.length > 0 ? selectedFiles[0] : null);
+                handleCreateSession();
+                setQuestion("");
                 setIsSidebarOpen((o) => (window.innerWidth < 1024 ? false : o));
               }}
               disabled={busy}
@@ -495,7 +511,11 @@ export default function ChatInterface() {
                       setEditingTitle(null);
                       setStorageMessage(null);
                       followMessages.current = true;
-                      setCurrentSessionId(sess.id);
+                      if (sess.id !== currentSessionId) {
+                        setMessages([]);
+                        setQuestion("");
+                        setCurrentSessionId(sess.id);
+                      }
                       if (window.innerWidth < 1024) setIsSidebarOpen(false);
                     }}
                     className={`w-full text-left p-2.5 rounded-xl text-xs flex items-center gap-2.5 transition-all truncate border group cursor-pointer ${
@@ -630,11 +650,14 @@ export default function ChatInterface() {
                 </svg>
               </div>
 
-              {indexedCount === 0 ? (
+              {selectedCount === 0 ? (
                 <>
-                  <h4 className="text-sm font-semibold text-foreground">Add a source to get started</h4>
+                  <h4 className="text-sm font-semibold text-foreground">
+                    {indexedCount ? "Choose sources for this chat" : "Add a source to get started"}
+                  </h4>
                   <p className="text-xs text-muted mt-1 mb-6 leading-relaxed">
-                    Upload a PDF, paste text, or index a YouTube video. Then ask anything about it.
+                    {indexedCount ? "Select the documents you want to use for this conversation."
+                      : "Upload a PDF, paste text, or index a YouTube video. Then ask anything about it."}
                   </p>
                   <button
                     onClick={() => setIsSourcesOpen(true)}
@@ -643,7 +666,7 @@ export default function ChatInterface() {
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                     </svg>
-                    Add sources
+                    {indexedCount ? "Choose sources" : "Add sources"}
                   </button>
                 </>
               ) : (
@@ -745,7 +768,7 @@ export default function ChatInterface() {
             <button
               onClick={() => sendMessage()}
               aria-label="Send message"
-              disabled={busy || isLoadingMessages || !question.trim()}
+              disabled={busy || historyPending || isLoadingMessages || !question.trim()}
               className="px-5 py-3 bg-accent hover:bg-accent-strong disabled:bg-surface-2 text-accent-foreground disabled:text-muted rounded-xl font-medium  disabled:shadow-none disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
             >
               {isLoading || isStreaming ? (

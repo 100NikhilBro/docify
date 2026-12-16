@@ -105,7 +105,7 @@ Legacy helpers (offline/batch only): `app.qa.ask.ask_question`, `app.ingestion.p
 - **Notes canvas** — Open **Notes** to write directly on the canvas, draw with a freehand pen, and add boxes or arrows. Use Select to move an item, Shift-click to select several, and Delete to remove them. **Save to notes** captures answer text. The canvas saves in the current browser for the signed-in account, including existing notes and sketches.
 - **Responsive workspace** — The landing page uses Docify’s cream-and-purple theme. The chat header has an optional dark mode for the workspace, including its Sources drawer, citation viewer, and Notes board.
 - **Notes board** — Drag from empty space to select multiple items, or use Ctrl/⌘+A. Drag the selection to move it, pull a corner to resize it, and press Delete to remove it. Scroll or use Pan to move around the canvas, and use the zoom controls or Fit board to change the view. Notes are saved in the current browser.
-- **Suggested questions** — Docify uses the selected document’s topics and the latest question to rank follow-ups. Questions already asked or retired after a turn are skipped within the browser tab. With the composer focused and empty, Tab fills the first suggestion and Enter sends it. Click any suggestion to edit it first.
+- **Suggested questions** — Docify ranks follow-ups using the current chat’s recent turns and selected sources. Older chats without a saved selection use recent citations or the original source. Each chat keeps its own source selection and suggestion history in the browser tab. With the composer focused and empty, Tab fills the first suggestion and Enter sends it.
 
 ---
 

@@ -84,20 +84,13 @@ export default function FileUpload({
         const data = await response.json();
         const files = data.files || [];
         setUploadedFiles(files);
-        // Automatically select all files by default if none are currently selected
-        setSelectedFiles(prev => {
-          if (prev.length === 0 && files.length > 0) {
-            return files;
-          }
-          return prev;
-        });
       }
     } catch (err) {
       console.error("Error fetching files:", err);
     } finally {
       setIsLoadingFiles(false);
     }
-  }, [userId, getToken, setUploadedFiles, setSelectedFiles]);
+  }, [userId, getToken, setUploadedFiles]);
 
   useEffect(() => {
     if (isLoaded && userId) {
