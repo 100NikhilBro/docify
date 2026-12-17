@@ -22,17 +22,17 @@ export default function Navbar() {
 
   return (
     <motion.header
-      initial={{ y: -24, opacity: 0 }}
+      initial={false}
       animate={{ y: 0, opacity: 1 }}
       transition={{ duration: 0.6, ease: [0.21, 0.47, 0.32, 0.98] }}
       className="fixed top-0 inset-x-0 z-50"
     >
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div
-          className={`mt-3 flex h-14 items-center justify-between rounded-2xl border px-3 sm:px-4 transition-all duration-300 ${
+          className={`mt-3 flex h-14 items-center justify-between rounded-xl border border-foreground bg-surface px-3 sm:px-4 transition-shadow duration-300 ${
             scrolled
-              ? "border-border-subtle bg-surface/90 shadow-[var(--shadow-soft)] backdrop-blur-xl"
-              : "border-transparent bg-transparent"
+              ? "shadow-[var(--shadow-card)]"
+              : ""
           }`}
         >
           <Link href="/" className="group flex items-center gap-2.5">
@@ -59,7 +59,7 @@ export default function Navbar() {
               <div className="flex items-center gap-3">
                 <Link
                   href="/workspace"
-                  className="hidden items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground shadow-[0_8px_20px_rgba(124,108,240,0.25)] transition-opacity hover:opacity-90 sm:flex"
+                  className="hidden items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground transition-opacity hover:opacity-90 sm:flex"
                 >
                   Workspace <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
@@ -78,7 +78,7 @@ export default function Navbar() {
                 </SignInButton>
                 <Link
                   href="/workspace"
-                  className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground shadow-[0_8px_20px_rgba(124,108,240,0.25)] transition-all hover:opacity-90"
+                  className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-accent-foreground transition-opacity hover:opacity-90 sm:px-4"
                 >
                   Get started
                 </Link>
@@ -89,6 +89,8 @@ export default function Navbar() {
               onClick={() => setOpen((v) => !v)}
               className="flex h-9 w-9 items-center justify-center rounded-xl border border-border-subtle bg-surface text-foreground md:hidden"
               aria-label="Toggle menu"
+              aria-expanded={open}
+              aria-controls="landing-mobile-menu"
             >
               {open ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -98,6 +100,7 @@ export default function Navbar() {
         <AnimatePresence>
           {open && (
             <motion.nav
+              id="landing-mobile-menu"
               initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}

@@ -1,41 +1,43 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f6f1ea;
-  --foreground: #1c1917;
+  --background: #eeede8;
+  --foreground: #242421;
 
-  --surface: #fffcf8;
-  --surface-2: #efe8df;
-  --border-subtle: #e4d9cc;
-  --muted: #78716c;
+  --surface: #fffefa;
+  --surface-2: #e7e5dd;
+  --border-subtle: #a6a398;
+  --muted: #58564e;
 
-  /* Soft pastel purple accent */
-  --accent: #7c6cf0;
-  --accent-strong: #5b4fd6;
-  --accent-soft: rgba(124, 108, 240, 0.12);
+  --accent: #242421;
+  --accent-strong: #46443d;
+  --accent-soft: #ece9df;
   --accent-foreground: #ffffff;
-  --accent-glow: rgba(167, 139, 250, 0.28);
+  --accent-glow: #24242116;
 
-  --shadow-card: 0 10px 30px rgba(28, 25, 23, 0.06);
-  --shadow-soft: 0 4px 16px rgba(28, 25, 23, 0.05);
-  --paper: #fff8ef;
-  --doodle: #c4b5fd;
+  --shadow-card: 4px 5px 0 #24242120;
+  --shadow-soft: 2px 3px 0 #24242118;
+  --paper: #f7f6ef;
+  --doodle: #77746b;
   --danger: #a52543;
 }
 
 [data-chat-theme="dark"] {
   color-scheme: dark;
-  --background: #181720;
-  --foreground: #f2eff9;
-  --surface: #22212c;
-  --surface-2: #2b2938;
-  --border-subtle: #464255;
-  --muted: #c0b9cf;
-  --accent: #c2b3ff;
-  --accent-strong: #d6ccff;
-  --accent-soft: #393152;
-  --accent-foreground: #201632;
-  --accent-glow: #a58dff32;
+  --background: #1b1b19;
+  --foreground: #f4f1e8;
+  --surface: #262622;
+  --surface-2: #34342e;
+  --border-subtle: #777469;
+  --muted: #c2beb0;
+  --accent: #f0ebdc;
+  --accent-strong: #fffdf3;
+  --accent-soft: #39382f;
+  --accent-foreground: #22221e;
+  --accent-glow: #fff8e216;
+  --paper: #262622;
+  --shadow-card: 4px 5px 0 #0006;
+  --shadow-soft: 2px 3px 0 #0005;
   --danger: #f8a6b7;
   --board-purple: #c3b4ff;
   --board-blue: #97c9ff;
@@ -116,15 +118,43 @@ body {
 }
 
 .font-display {
-  font-family: var(--font-display), ui-serif, Georgia, serif;
+  font-family: var(--font-display), "Segoe Print", cursive;
+  font-weight: 400;
 }
 
-/* Soft paper grain */
 .bg-paper {
   background-color: var(--paper);
-  background-image:
-    radial-gradient(circle at 20% 20%, rgba(196, 181, 253, 0.18), transparent 40%),
-    radial-gradient(circle at 80% 0%, rgba(251, 191, 36, 0.08), transparent 35%);
+}
+
+.paper-hero {
+  background-color: var(--paper);
+  background-image: radial-gradient(#24242125 1px, transparent 1px);
+  background-size: 19px 19px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.paper-underline {
+  background: linear-gradient(transparent 76%, #e9dfb3 76%, #e9dfb3 91%, transparent 91%);
+}
+
+.paper-button {
+  min-height: 44px;
+  box-shadow: 3px 3px 0 var(--foreground);
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.paper-button:hover {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--foreground);
+}
+
+.paper-preview {
+  box-shadow: 5px 6px 0 var(--surface), 7px 8px 0 var(--foreground);
+}
+
+.paper-conversation {
+  background-image: radial-gradient(color-mix(in srgb, var(--foreground) 12%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 .bg-dots {

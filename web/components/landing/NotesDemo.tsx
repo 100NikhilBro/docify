@@ -47,7 +47,7 @@ export default function NotesDemo() {
               <div className="flex items-center gap-2 text-sm font-semibold"><FileText size={17} className="text-accent" /> Sample conversation</div>
               <p className="rounded-lg bg-surface-2 p-3 text-sm">What should we do before the fieldwork visit?</p>
               <p className="text-sm leading-relaxed">
-                <mark className={`rounded-sm px-0.5 text-foreground ${step === 0 ? "bg-[#efe7ff]" : "bg-transparent"}`}>Send the consent form before booking interviews.</mark>{" "}The coordinator reviews it first.
+                <mark className={`rounded-sm px-0.5 text-foreground ${step === 0 ? "bg-[#e9dfb3]" : "bg-transparent"}`}>Send the consent form before booking interviews.</mark>{" "}The coordinator reviews it first.
               </p>
               <p className="font-mono text-xs text-muted">Fieldwork handbook · p. 08</p>
               <Button type="button" variant={step === 0 ? "default" : "outline"} className="h-10"

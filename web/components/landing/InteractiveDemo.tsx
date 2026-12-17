@@ -125,9 +125,6 @@ export default function InteractiveDemo() {
 
   return (
     <section id="demo" className="relative px-4 py-24 sm:px-6 sm:py-32">
-      <div className="pointer-events-none absolute inset-0 -z-10">
-        <div className="absolute left-1/2 top-1/2 h-[420px] w-[700px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--accent-glow)] opacity-50 blur-[150px]" />
-      </div>
 
       <div className="mx-auto max-w-5xl">
         <SectionHeading
@@ -139,7 +136,7 @@ export default function InteractiveDemo() {
         <Reveal className="mt-14">
           <div
             ref={ref}
-            className="overflow-hidden rounded-3xl border border-border-subtle bg-surface shadow-2xl shadow-black/10"
+            className="overflow-hidden rounded-2xl border-2 border-foreground bg-surface shadow-[var(--shadow-card)]"
           >
             {/* status bar */}
             <div className="flex items-center justify-between border-b border-border-subtle bg-surface-2/50 px-5 py-3">

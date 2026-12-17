@@ -17,13 +17,13 @@ export default function Features() {
           description="The hard parts of reading, searching, and citing happen behind the scenes. You just ask."
         />
 
-        <div className="mt-20 space-y-24 sm:space-y-32">
+        <div className="mt-12 space-y-8 sm:mt-16 sm:space-y-12">
           {features.map((feature, i) => {
             const flipped = i % 2 === 1;
             return (
               <div
                 key={feature.id}
-                className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16"
+                className="grid min-w-0 items-center gap-8 rounded-2xl border border-border-subtle bg-surface p-4 shadow-[var(--shadow-card)] sm:p-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-12"
               >
                 <Reveal
                   direction={flipped ? "left" : "right"}

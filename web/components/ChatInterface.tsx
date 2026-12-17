@@ -632,7 +632,7 @@ export default function ChatInterface() {
           </p>
         )}
         <div
-          className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6"
+          className="paper-conversation flex-1 overflow-y-auto overscroll-contain p-3 sm:p-6"
           onScroll={({ currentTarget: feed }) => {
             followMessages.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
           }}
@@ -753,7 +753,7 @@ export default function ChatInterface() {
               ))}
             </div>
           )}
-          <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-border-subtle bg-surface p-2 focus-within:border-accent/60">
+          <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-xl border border-foreground bg-surface p-2 shadow-[var(--shadow-soft)] focus-within:ring-1 focus-within:ring-accent">
             <textarea
               ref={composer}
               aria-label="Ask about your sources"

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DM_Sans, Fraunces, JetBrains_Mono } from "next/font/google";
+import { DM_Sans, JetBrains_Mono, Patrick_Hand } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 
@@ -9,10 +9,10 @@ const body = DM_Sans({
   weight: ["400", "500", "600", "700"],
 });
 
-const display = Fraunces({
+const display = Patrick_Hand({
   variable: "--font-display",
   subsets: ["latin"],
-  weight: ["500", "600", "700"],
+  weight: "400",
 });
 
 const mono = JetBrains_Mono({
