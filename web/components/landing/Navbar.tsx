@@ -25,11 +25,11 @@ export default function Navbar() {
       initial={false}
       animate={{ y: 0, opacity: 1 }}
       transition={{ duration: 0.6, ease: [0.21, 0.47, 0.32, 0.98] }}
-      className="fixed top-0 inset-x-0 z-50"
+      className="fixed inset-x-0 top-0 z-50 border-b border-border-subtle/70 bg-background/95 backdrop-blur"
     >
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div
-          className={`mt-3 flex h-14 items-center justify-between rounded-xl border border-foreground bg-surface px-3 sm:px-4 transition-shadow duration-300 ${
+          className={`flex h-16 items-center justify-between transition-shadow duration-300 ${
             scrolled
               ? "shadow-[var(--shadow-card)]"
               : ""
@@ -59,7 +59,7 @@ export default function Navbar() {
               <div className="flex items-center gap-3">
                 <Link
                   href="/workspace"
-                  className="hidden items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground transition-opacity hover:opacity-90 sm:flex"
+                  className="hidden items-center gap-1.5 rounded-[4px] bg-foreground px-4 py-2 text-sm font-semibold text-background transition-opacity hover:opacity-90 sm:flex"
                 >
                   Workspace <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
@@ -78,7 +78,7 @@ export default function Navbar() {
                 </SignInButton>
                 <Link
                   href="/workspace"
-                  className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-accent-foreground transition-opacity hover:opacity-90 sm:px-4"
+                  className="flex items-center gap-1.5 rounded-[4px] bg-foreground px-3 py-2 text-sm font-semibold text-background transition-opacity hover:opacity-90 sm:px-4"
                 >
                   Get started
                 </Link>
@@ -87,7 +87,7 @@ export default function Navbar() {
 
             <button
               onClick={() => setOpen((v) => !v)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-border-subtle bg-surface text-foreground md:hidden"
+              className="flex size-11 items-center justify-center rounded-[4px] border border-border-subtle bg-surface text-foreground md:hidden"
               aria-label="Toggle menu"
               aria-expanded={open}
               aria-controls="landing-mobile-menu"

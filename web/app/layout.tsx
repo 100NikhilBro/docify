@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DM_Sans, JetBrains_Mono, Patrick_Hand } from "next/font/google";
+import { DM_Sans, JetBrains_Mono } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 
@@ -7,12 +7,6 @@ const body = DM_Sans({
   variable: "--font-body",
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
-});
-
-const display = Patrick_Hand({
-  variable: "--font-display",
-  subsets: ["latin"],
-  weight: "400",
 });
 
 const mono = JetBrains_Mono({
@@ -35,7 +29,7 @@ export default function RootLayout({
   return (
       <html
         lang="en"
-        className={`${body.variable} ${display.variable} ${mono.variable} h-full antialiased`}
+        className={`${body.variable} ${mono.variable} h-full antialiased`}
       >
         <body className="min-h-full flex flex-col bg-background text-foreground">
           <ClerkProvider afterSignOutUrl="/" appearance={{ variables: {

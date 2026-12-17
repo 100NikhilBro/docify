@@ -15,9 +15,9 @@ let sessionTheme: boolean | undefined;
 
 function readDarkTheme() {
   try {
-    return localStorage.getItem(themeKey) === "dark";
+    return localStorage.getItem(themeKey) !== "light";
   } catch {
-    return sessionTheme ?? false;
+    return sessionTheme ?? true;
   }
 }
 
@@ -31,7 +31,7 @@ function subscribeTheme(listener: () => void) {
 }
 
 export default function WorkspacePage() {
-  const dark = useSyncExternalStore(subscribeTheme, readDarkTheme, () => false);
+  const dark = useSyncExternalStore(subscribeTheme, readDarkTheme, () => true);
   return (
     <div data-chat-theme={dark ? "dark" : "light"} className="flex h-dvh w-full flex-col bg-background font-sans text-foreground">
       <header className="relative flex h-14 flex-none items-center justify-between border-b border-border-subtle bg-surface/90 px-4 backdrop-blur-xl sm:px-6">

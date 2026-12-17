@@ -136,7 +136,7 @@ export default function InteractiveDemo() {
         <Reveal className="mt-14">
           <div
             ref={ref}
-            className="overflow-hidden rounded-2xl border-2 border-foreground bg-surface shadow-[var(--shadow-card)]"
+            className="studio-panel overflow-hidden rounded-xl border border-border-subtle bg-surface"
           >
             {/* status bar */}
             <div className="flex items-center justify-between border-b border-border-subtle bg-surface-2/50 px-5 py-3">
@@ -161,12 +161,12 @@ export default function InteractiveDemo() {
               {/* main conversation */}
               <div className="flex flex-col gap-5 p-5 sm:p-7">
                 {/* question input */}
-                <div className="flex items-center gap-3 rounded-xl border border-border-subtle bg-surface-2/40 px-4 py-3">
+                <div className={`prompt-edge flex items-center gap-3 rounded-md border border-border-subtle bg-surface-2/40 px-4 py-3 ${phase === "typing" ? "prompt-edge--active" : ""}`}>
                   <Search className="h-4 w-4 shrink-0 text-muted" />
                   <span className="text-sm text-foreground">
                     {question.slice(0, typed)}
                     {phase === "typing" && (
-                      <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-caret bg-accent align-middle" />
+                      <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-caret bg-[var(--demo-blue)] align-middle" />
                     )}
                   </span>
                   {phase !== "idle" && phase !== "typing" && (
@@ -206,7 +206,7 @@ export default function InteractiveDemo() {
                             );
                           })}
                           {phase === "answering" && (
-                            <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-caret bg-accent align-middle" />
+                            <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-caret bg-[var(--demo-blue)] align-middle" />
                           )}
                         </p>
 
@@ -226,7 +226,7 @@ export default function InteractiveDemo() {
                                   initial={{ opacity: 0, scale: 0.85 }}
                                   animate={{ opacity: 1, scale: 1 }}
                                   transition={{ delay: i * 0.1 }}
-                                  className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent-soft px-2 py-1 text-[10px] font-semibold text-accent"
+                                  className="inline-flex items-center gap-1 rounded-md border border-[var(--demo-violet)]/35 bg-[var(--demo-violet-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--demo-violet)]"
                                 >
                                   {c}
                                 </motion.span>

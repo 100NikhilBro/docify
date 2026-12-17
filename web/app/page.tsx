@@ -13,9 +13,10 @@ import Footer from "@/components/landing/Footer";
 
 export default function Home() {
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-background font-sans text-foreground selection:bg-accent-soft">
+    <div className="docify-home relative min-h-screen overflow-x-hidden bg-background font-sans text-foreground selection:bg-accent-soft">
       <Navbar />
-      <main>
+      <main className="relative isolate">
+        <div className="landing-traces pointer-events-none absolute inset-0 -z-10" aria-hidden="true" />
         <Hero />
         <FormatStrip />
         <HowItWorks />

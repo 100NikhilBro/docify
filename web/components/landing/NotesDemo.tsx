@@ -47,7 +47,7 @@ export default function NotesDemo() {
               <div className="flex items-center gap-2 text-sm font-semibold"><FileText size={17} className="text-accent" /> Sample conversation</div>
               <p className="rounded-lg bg-surface-2 p-3 text-sm">What should we do before the fieldwork visit?</p>
               <p className="text-sm leading-relaxed">
-                <mark className={`rounded-sm px-0.5 text-foreground ${step === 0 ? "bg-[#e9dfb3]" : "bg-transparent"}`}>Send the consent form before booking interviews.</mark>{" "}The coordinator reviews it first.
+                <mark className={`rounded-sm px-0.5 text-foreground ${step === 0 ? "bg-[var(--demo-amber)]/20" : "bg-transparent"}`}>Send the consent form before booking interviews.</mark>{" "}The coordinator reviews it first.
               </p>
               <p className="font-mono text-xs text-muted">Fieldwork handbook · p. 08</p>
               <Button type="button" variant={step === 0 ? "default" : "outline"} className="h-10"
@@ -63,7 +63,7 @@ export default function NotesDemo() {
                   <p className="col-span-3 text-center text-sm text-muted">The saved excerpt will appear here.</p>
                 ) : (
                   <>
-                    <motion.div className="rounded-md border border-accent/45 bg-surface p-2 text-xs leading-relaxed shadow-sm sm:p-3 sm:text-sm"
+                    <motion.div className="rounded-md border border-[var(--demo-violet)]/45 bg-surface p-2 text-xs leading-relaxed shadow-sm sm:p-3 sm:text-sm"
                       initial={reduce ? false : { opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: reduce ? 0 : 0.32 }}>
@@ -71,7 +71,7 @@ export default function NotesDemo() {
                     </motion.div>
                     {step === 2 && (
                       <>
-                        <svg viewBox="0 0 24 18" className="w-full text-accent" aria-hidden="true">
+                        <svg viewBox="0 0 24 18" className="w-full text-[var(--demo-blue)]" aria-hidden="true">
                           <motion.path d="M2 9h19m-6-6 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
                             initial={reduce ? false : { pathLength: 0 }}
                             animate={{ pathLength: 1 }}

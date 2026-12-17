@@ -15,6 +15,7 @@
 
 # next.js
 /.next/
+/.next-docify-motion/
 /out/
 
 # production
