@@ -14,7 +14,9 @@ Both Render services use the Free plan. UptimeRobot monitors the staging backend
 
 ## Demo video
 
-https://github.com/user-attachments/assets/14538c07-4069-43e7-a001-933b721cddb5
+
+https://github.com/user-attachments/assets/f0bf02cd-52d5-4d5c-8269-876c678b9776
+
 
 The homepage also has an interactive **Notes demo** showing how to save an answer excerpt and connect it to another note on the canvas.
 
